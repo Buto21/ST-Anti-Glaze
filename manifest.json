@@ -1,0 +1,15 @@
+{
+  "display_name": "ST Anti-Glaze",
+  "loading_order": 950,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Ryker / Edward",
+  "version": "1.0.0",
+  "minimum_client_version": "1.13.0",
+  "hooks": {
+    "disable": "onDisable",
+    "enable": "onEnable"
+  }
+}

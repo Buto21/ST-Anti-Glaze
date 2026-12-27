@@ -1,1 +1,82 @@
-# ST-Anti-Glaze
+# ST Anti-Glaze 1.0.0
+
+A standalone SillyTavern UI extension for independent NPCs, earned relationships and grounded narration. No server plugin, no npm installation, no external libraries.
+
+## Install directly from SillyTavern (including on your phone)
+
+1. Open **Extensions → Install Extension** in SillyTavern.
+2. Paste `https://github.com/Buto21/ST-Anti-Glaze` and install.
+3. Reload the page, expand **ST Anti-Glaze** in Extensions, and disable competing automatic rewriters for the initial test.
+
+## Manual install on Mac (or the computer hosting Tavern)
+
+1. Download the ZIP, unzip it and locate the **ST-Anti-Glaze** folder. It must directly contain `manifest.json`, `index.js`, `core.js` and `style.css`.
+2. Quit or stop SillyTavern. Open the SillyTavern installation folder in Finder.
+3. Copy the entire ST-Anti-Glaze folder into `SillyTavern/data/default-user/extensions/`. If you have a named Tavern account, use `data/<your-user-handle>/extensions/` instead. Create the extensions folder if required. Alternatively, for an all-users install, use `SillyTavern/public/scripts/extensions/third-party/`.
+4. Start Tavern and reload the page (including on iPhone). Open Extensions and expand **ST Anti-Glaze**. Check Manage Extensions if the panel is missing.
+5. Disable Jeved and Recast during the first test. You can keep Stepped Thinking and your lorebook; compatibility is not yet live-tested. Avoid simultaneous post-processing extensions.
+
+For a terminal install, from your actual Tavern folder, copy the extracted extension (replace the path if needed):
+```sh
+mkdir -p data/default-user/extensions
+cp -R ~/Downloads/ST-Anti-Glaze data/default-user/extensions/
+```
+
+For the manual ZIP route, install on the machine hosting Tavern. For mobile installation, use the repository URL above in Tavern's Install Extension menu.
+
+## Plug and play
+
+Defaults are enabled, automatic review, automatic targeted correction, balanced sensitivity, all four categories, 90% minimum overall length, 4,096 editor output tokens and the active Tavern connection. The short preventive prompt is enabled. You can use Preview and approve edits if you prefer to inspect them first.
+
+- Start a clean chat. Try a normal greeting, then an arrogant claim, then an early romantic advance.
+- The editor reviews each completed generated assistant reply and asks for JSON containing only changed paragraph IDs and complete replacement paragraphs. It never asks Tavern to regenerate the whole chat reply.
+- A report lists specific edits, reasons, severity, and original/corrected paragraphs. Unchanged text and separators are kept verbatim.
+- Use **Scan latest reply** to manually review the last assistant turn (before sending another user message). Use **Undo last edit** to restore the most recent correction if it is still on the same chat/swipe and has not been edited. Undo is session-local; it is cleared on a chat switch/reload. Preview mode supports Apply and Discard. Detection-only mode never changes messages.
+- The extension does not edit model-generated reasoning stored separately in `extra.reasoning`. Inline reasoning blocks, code fences, HUD-like lines and structural tags are excluded. No hidden relationship meter is imposed.
+
+## Model options
+
+**Current Tavern model:** uses SillyTavern's native generateRaw API. This needs no separate key or subscription. Your provider/preset may still limit output. The editor requests the configured output token count.
+
+**Separate Connection Manager profile:** create a profile in Tavern first, using your desired editing API/model (NanoGPT works when configured as a supported Tavern connection). Select the profile in Anti-Glaze and run Test connection. This uses Tavern's ConnectionManagerRequestService; it does not switch your active roleplay model or store your key. Profiles and compatibility depend on your Tavern build. If the profile is unavailable, the extension reports an error instead of silently using another provider. The test sends only a synthetic test prompt, not chat content.
+
+One extra model request per review. There is no retry loop. Depending on your provider this can consume tokens/credits and add latency. The preventive prompt adds a small number of tokens to the main generation. The selected provider receives the current reply, recent conversation text, and a bounded character description/personality/scenario. Full live lorebook injection is not included in the editor request; recent scene history and card details are used, and the main RP still uses its normal lorebook. No extra network endpoints, telemetry, credentials, or external storage are used.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| Auto-review | On | Review new completed replies. Turn off for manual use. |
+| Correction mode | Automatic | Apply valid patches; Preview or Detect only available. |
+| Sensitivity | Balanced | Gentle targets severity 3–4; balanced 2–4; strict 1–4. |
+| Preventive prompt | On | Pre-generation autonomy guidance using Tavern's extension prompt API. |
+| Categories | All on | Sycophancy, narrator bias, premature attraction, excessive spotlight. |
+| History messages | 12 | Number of prior non-system messages sent to the editor. |
+| History character cap | 24,000 | Upper bound for recent history text; character card and target reply are additional. |
+| Output tokens | 4,096 | Requested editor output budget. Raise for unusually long edits. |
+| Timeout | 90 s | Stops applying late output. Native raw calls may continue until the API settles. |
+| Minimum length | 0.90 | Never accept a result shorter than 90% of original words. |
+| Maximum length | 1.25 | Reject excessive expansion; no padding just to hit a count. |
+| Extra preferences | Empty | Optional character-specific editing guidance. |
+
+## Safeguards and limits
+
+- Invalid JSON, unknown/duplicate paragraph IDs, attempts to edit protected blocks, suspicious endings, malformed replacements, unexpected category values and length violations reject the result atomically. It is better to leave one questionable response than cut off the scene.
+- Paragraph-end punctuation and outer markdown markers are checked, but perfect prose, formatting and event preservation cannot be verified algorithmically. A model can misjudge what is earned; Preview is available for sensitive scenes.
+- Changes are applied to the active swipe and saved using Tavern's edit/save functions. A stale response is rejected if the chat, message instance, text or swipe changed. A save error triggers best-effort rollback. One original is retained in memory for undo.
+- Auto-review listens to generated message and completion events and does not scan old swipes simply because they are viewed. Group chats may produce multiple messages per generation; v1 prioritizes the last eligible generated reply. Use manual scan for the latest reply when auto skips a busy generation. Stop/continue/swipe behavior varies with Tavern versions; verify before relying on unattended edits.
+- Clicking Cancel invalidates the pending result. A separate profile can be aborted where supported. Native generateRaw has no exposed per-request abort in the researched signature; the extension waits for it to settle before starting another request. If a provider hangs indefinitely, reload Tavern.
+- If the model returns invalid JSON or truncates it, raise output tokens or choose a better editor profile. No partial patch is applied.
+- Turning off the extension's own Enable checkbox removes its prompt and disables reviews. Reload after disabling via extension manager if your version does not execute lifecycle hooks.
+- This is not a magic personality engine. A sufficiently biased model can misclassify or rewrite poorly. There is no hard-coded romance outcome and no artificial hostility requirement.
+
+## Research and tests
+
+The extension uses the public `SillyTavern.getContext()` interface, `MESSAGE_RECEIVED`, `CHARACTER_MESSAGE_RENDERED`, `GENERATION_ENDED`, chat-change events, `generateRaw`, and the connection profile service. References:
+- Official developer guide: https://docs.sillytavern.app/for-contributors/writing-extensions/
+- Official release source (generateRaw options): https://github.com/SillyTavern/SillyTavern/blob/release/public/script.js
+- Context API reference: https://github.com/SillyTavern/SillyTavern/blob/release/public/scripts/st-context.js
+- Connection profile service source: https://github.com/SillyTavern/SillyTavern/blob/release/public/scripts/extensions/shared.js
+- Community type declarations used to corroborate connection manager call shape: https://github.com/Inktomi93/SillyTavern-CharacterTools/blob/main/globals.d.ts
+
+Testing: `node --test tests/*.test.js` or `npm test` (Node 18+). No dependencies. A live Tavern server and a real model connection were not available in the build environment. The actual end-to-end model output, browser UI and compatibility with your version/extensions remain unverified. See TESTING.md for a short smoke-test checklist.

@@ -1,0 +1,262 @@
+import { DEFAULTS, PREVENTION, EDITOR, settings, makeRequest, applyPatches, snapshot, isCurrent, extractContext, commit, words } from './core.js';
+const KEY='st_anti_glaze';
+const ctx=()=>globalThis.SillyTavern.getContext();
+let root, busy=false, pending=null, undo=null, epoch=0, controller=null, activeRun=null, timer=null, preview=null, lastStatus='Ready', initialized=false, listeners=[];
+const reviewed=new WeakMap();
+const cfg=()=>settings(ctx().extensionSettings?.[KEY]);
+const field=id=>root?.querySelector('#ag-'+id);
+function status(t){lastStatus=t;if(field('status'))field('status').textContent=t;}
+function save(s){ctx().extensionSettings[KEY]=settings(s);ctx().saveSettingsDebounced();syncInjection();}
+function syncInjection(){
+  const c=ctx(), s=cfg();
+  if(typeof c.setExtensionPrompt==='function') c.setExtensionPrompt(KEY,s.enabled && s.prevention?PREVENTION:'',1,0,false,0);
+}
+function service(){return ctx().ConnectionManagerRequestService;}
+function profiles(){try{return service()?.getSupportedProfiles?.()??[]}catch{return []}}
+function fillProfiles(){
+  const select=field('profileId'); if(!select)return;
+  const id=cfg().profileId;
+  select.replaceChildren(new Option('Choose a connection profile',''));
+  for(const p of profiles()){if(p?.id)select.add(new Option(p.name||p.model||p.id,p.id));}
+  if(id && ![...select.options].some(o=>o.value===id))select.add(new Option('Unavailable profile (choose another)',id));
+  select.value=id||'';
+}
+function reflect(){
+  const s=cfg();
+  root.querySelectorAll('[data-setting]').forEach(el=>{
+    const k=el.dataset.setting;
+    if(el.type==='checkbox')el.checked=Boolean(s[k]);else el.value=s[k];
+  });
+  fillProfiles();
+  field('profileId').disabled=s.connection!=='profile';
+  field('tokensNote').textContent='Requested output budget. Provider limits may be lower.';
+  updateActions();
+}
+function updateActions(){
+  if(!root)return;
+  for(const id of ['scan','test'])field(id).disabled=busy||!cfg().enabled;
+  field('cancel').disabled=!busy;
+  field('apply').disabled=busy||!preview||cfg().mode==='detect'||!cfg().enabled;
+  field('discard').disabled=!preview;
+  field('undo').disabled=busy||!undo;
+}
+function renderReport(result,snap){
+  const panel=field('report');panel.replaceChildren();
+  const head=document.createElement('p');
+  head.textContent=result.edits.length? result.edits.length+' targeted edit(s) · '+Math.round(result.ratio*100)+'% length retained · '+words(snap.text)+' → '+words(result.text)+' words.':'No qualifying glazing detected.';
+  panel.append(head);
+  for(const edit of result.edits){
+    const block=document.createElement('details'), title=document.createElement('summary');
+    title.textContent='Paragraph '+edit.id+' · '+edit.category+' · severity '+edit.severity+'/4';block.append(title);
+    const why=document.createElement('p');why.textContent=edit.reason;block.append(why);
+    for(const [label,content] of [['Original',edit.before],['Correction',edit.after]]){
+      const h=document.createElement('strong');h.textContent=label;
+      const pre=document.createElement('pre');pre.textContent=content;block.append(h,pre);
+    }
+    panel.append(block);
+  }
+}
+function clearReport(){field('report')?.replaceChildren();}
+function latestIndex(){const c=ctx();for(let i=c.chat.length-1;i>=0;i--){if(c.chat[i].is_user)break;if(snapshot(c,i))return i;}return -1;}
+function cancel(message='Cancelled. Original preserved.'){
+  epoch++;clearTimeout(timer);pending=null;preview=null;
+  controller?.abort();
+  // Native generateRaw cannot be aborted safely. Ignore its result and prevent overlapping calls until it settles.
+  if(activeRun)status(message+(activeRun.native?' Waiting for native request to settle.':''));
+  else status(message);
+  updateActions();
+}
+async function request(prompt,s,signal){
+  const c=ctx();
+  if(s.connection==='profile'){
+    const svc=service();
+    if(!svc?.sendRequest || !s.profileId || !profiles().some(p=>p.id===s.profileId))throw Error('Select an available Tavern Connection Manager profile.');
+    const out=await svc.sendRequest(s.profileId,[{role:'system',content:EDITOR},{role:'user',content:prompt}],s.maxTokens,{stream:false,extractData:true,signal});
+    if(typeof out==='string')return out;
+    if(typeof out?.content==='string')return out.content;
+    throw Error('Connection profile returned no text.');
+  }
+  if(typeof c.generateRaw!=='function')throw Error('This Tavern version does not expose generateRaw.');
+  return await c.generateRaw({systemPrompt:EDITOR,prompt,responseLength:s.maxTokens,trimNames:false});
+}
+async function withRequest(prompt,s,signal){
+  let timeoutId;
+  const work=request(prompt,s,signal);
+  // Keep the lock until the underlying API settles, even if the UI timeout wins.
+  activeRun.work=work;
+  try{
+    return await Promise.race([work,new Promise((_,reject)=>{
+      timeoutId=setTimeout(()=>{reject(Error('Editor timed out. Original preserved.'));controller?.abort();},s.timeout*1000);
+    }),new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('Cancelled. Original preserved.')),{once:true}))]);
+  }finally{clearTimeout(timeoutId);}
+}
+async function finish(){
+  const run=activeRun;
+  if(run?.work) {try{await run.work}catch{}}
+  if(activeRun!==run)return;
+  busy=false;activeRun=null;controller=null;updateActions();
+}
+async function applyPreview(){
+  if(!preview||busy)return;
+  const p=preview;
+  busy=true;updateActions();
+  try{
+    await commit(ctx(),p.snap,p.result.text);
+    undo={snap:snapshot(ctx(),p.snap.index),text:p.snap.text};
+    reviewed.set(p.snap.message,{text:p.result.text,swipe:p.snap.swipe});
+    preview=null;status('Applied '+p.result.edits.length+' edit(s). Original available via Undo.');
+  }catch(e){status(e.message);preview=null;}
+  finally{busy=false;updateActions();}
+}
+async function scan(index,automatic=false){
+  if(busy||!cfg().enabled)return;
+  const c=ctx(),s=cfg(),snap=snapshot(c,index);
+  if(!snap){status('No eligible assistant reply.');return;}
+  if(c.isGenerating?.()){status('Wait until Tavern finishes generating, then scan.');return;}
+  if(!['sycophancy','favoritism','attraction','spotlight'].some(k=>s[k])){status('No categories enabled.');return;}
+  if(snap.text.length>80000){status('Reply exceeds the 80,000-character safety limit. Original preserved.');return;}
+  const previous=reviewed.get(snap.message);
+  if(automatic && previous?.text===snap.text && previous?.swipe===snap.swipe)return;
+  busy=true;preview=null;controller=new AbortController();activeRun={native:s.connection==='current',work:null};const runEpoch=epoch;
+  updateActions();clearReport();status('Reviewing reply…');
+  try{
+    const data=extractContext(c,index,s);
+    const prompt=makeRequest(snap.text,data.history,data.character,s);
+    const raw=await withRequest(prompt,s,controller.signal);
+    if(runEpoch!==epoch || !cfg().enabled || !isCurrent(ctx(),snap) || ctx().isGenerating?.())throw Error('Chat or generation changed during review. Original preserved.');
+    const result=applyPatches(snap.text,raw,s);
+    renderReport(result,snap);
+    reviewed.set(snap.message,{text:snap.text,swipe:snap.swipe});
+    if(!result.edits.length){status('Clean reply. No changes.');return;}
+    if(s.mode==='detect'){status('Detected '+result.edits.length+' issue(s); detection only.');return;}
+    if(s.mode==='preview'){preview={snap,result};status('Review the edits below, then Apply or Discard.');return;}
+    await commit(ctx(),snap,result.text);
+    undo={snap:snapshot(ctx(),index),text:snap.text};
+    reviewed.set(snap.message,{text:result.text,swipe:snap.swipe});
+    status('Corrected '+result.edits.length+' paragraph(s). '+Math.round(result.ratio*100)+'% length retained.');
+  }catch(e){status(e?.message||'Review failed. Original preserved.');}
+  finally{await finish();}
+}
+async function testConnection(){
+  if(busy)return;
+  const s=cfg();
+  busy=true;controller=new AbortController();activeRun={native:s.connection==='current',work:null};updateActions();status('Testing editor connection...');
+  try{
+    const raw=await withRequest('Connection test only. Return exactly {"patches":[]}. No story data included.',s,controller.signal);
+    applyPatches('Connection test.',raw,s);
+    status('Connection test passed.');
+  }catch(e){status('Connection test failed: '+e.message)}
+  finally{await finish();}
+}
+function schedule(){
+  clearTimeout(timer);
+  if(!pending || !cfg().auto || !cfg().enabled)return;
+  const capture=pending;pending=null;
+  let retries=0;
+  const check=()=>{
+    if(capture.epoch!==epoch||!cfg().enabled||!cfg().auto||!isCurrent(ctx(),capture.snap))return;
+    if(ctx().isGenerating?.()||busy){if(++retries<30)timer=setTimeout(check,250);else status('Auto-review skipped while busy. Use Scan latest reply.');return;}
+    void scan(capture.snap.index,true);
+  };
+  timer=setTimeout(check,300);
+}
+function addListener(type,handler){if(!type)return;const source=ctx().eventSource;source.on(type,handler);listeners.push([source,type,handler]);}
+function setupEvents(){
+  const e=ctx().event_types??ctx().eventTypes;
+  if(!e)return;
+  addListener(e.GENERATION_STARTED,()=>{if(activeRun)cancel();else{epoch++;pending=null;clearTimeout(timer);preview=null;updateActions();}});
+  addListener(e.MESSAGE_RECEIVED,(id,type)=>{
+    if(!cfg().enabled||!cfg().auto||busy||['quiet','impersonate'].includes(type))return;
+    const i=Number(id);
+    const snap=Number.isInteger(i)&&id!==null?snapshot(ctx(),i):null;
+    if(snap)pending={snap,epoch};
+  });
+  addListener(e.CHARACTER_MESSAGE_RENDERED,(id)=>{
+    if(pending && Number(id)===pending.snap.index && pending.epoch===epoch && ctx().chat===pending.snap.chat){
+      const final=snapshot(ctx(),Number(id));if(final)pending.snap=final;
+    }
+  });
+  addListener(e.GENERATION_ENDED,()=>schedule());
+  addListener(e.GENERATION_STOPPED,()=>cancel('Generation stopped. No automatic edit.'));
+  addListener(e.CHAT_CHANGED,()=>{cancel('Chat changed.');undo=null;clearReport();syncInjection();updateActions();});
+  addListener(e.MESSAGE_SWIPED,()=>{if(busy)cancel('Swipe changed.');preview=null;updateActions();});
+  addListener(e.MESSAGE_DELETED,()=>{if(busy)cancel('Message deleted.');preview=null;updateActions();});
+  addListener(e.MESSAGE_EDITED,()=>{if(busy)cancel('Message edited.');preview=null;updateActions();});
+  addListener(e.CONNECTION_PROFILE_LOADED,()=>fillProfiles());
+}
+function mount(){
+  if(initialized)return;
+  const target=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings');
+  if(!ctx().extensionSettings)return;
+  if(!target){console.warn('[ST Anti-Glaze] Extensions settings container not found.');return;}
+  initialized=true;
+  ctx().extensionSettings[KEY]=settings(ctx().extensionSettings[KEY]);
+  root=document.createElement('section');root.id='st-anti-glaze';
+  // Static markup only; all model/user data added with textContent.
+  root.innerHTML=`
+  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0</span></summary>
+  <div class="ag-body">
+    <p>Keep characters independent. Edit only biased paragraphs, not entire replies.</p>
+    <div class="ag-col">
+      <label><input type="checkbox" data-setting="enabled"> Enable Anti-Glaze</label>
+      <label><input type="checkbox" data-setting="auto"> Auto-review completed replies</label>
+      <label><input type="checkbox" data-setting="prevention"> Inject short autonomy prompt before generation</label>
+    </div>
+    <label for="ag-mode">Correction mode</label><select id="ag-mode" data-setting="mode"><option value="apply">Automatic targeted correction</option><option value="preview">Preview and approve edits</option><option value="detect">Detect only</option></select>
+    <label for="ag-sensitivity">Sensitivity</label><select id="ag-sensitivity" data-setting="sensitivity"><option value="gentle">Gentle (severe cases)</option><option value="balanced">Balanced (recommended)</option><option value="strict">Strict (subtle favoritism too)</option></select>
+    <div class="ag-box"><strong>Detect</strong><div class="ag-col">
+    <label><input type="checkbox" data-setting="sycophancy"> Excessive agreement and praise</label>
+    <label><input type="checkbox" data-setting="favoritism"> Biased narration</label>
+    <label><input type="checkbox" data-setting="attraction"> Unearned romantic attraction</label>
+    <label><input type="checkbox" data-setting="spotlight"> NPC obsession and jealousy</label></div></div>
+    <details class="ag-box"><summary>Model and safeguards</summary>
+    <label for="ag-connection">Editor connection</label><select id="ag-connection" data-setting="connection"><option value="current">Current Tavern model</option><option value="profile">Separate Connection Manager profile</option></select>
+    <label for="ag-profileId">Connection profile</label><select id="ag-profileId" data-setting="profileId"></select>
+    <button type="button" class="menu_button" id="ag-test">Test connection</button>
+    <div class="ag-grid">
+      <label>History messages<input type="number" min="2" max="40" data-setting="history"></label>
+      <label>History character cap<input type="number" min="4000" max="80000" step="1000" data-setting="contextChars"></label>
+      <label>Output tokens<input type="number" min="512" max="16384" step="512" data-setting="maxTokens"></label>
+      <label>Timeout (seconds)<input type="number" min="10" max="300" data-setting="timeout"></label>
+      <label>Min retained length (0.90 = 90%)<input type="number" min="0.7" max="1" step=".05" data-setting="minLength"></label>
+      <label>Max length ratio<input type="number" min="1" max="1.6" step=".05" data-setting="maxLength"></label>
+    </div><small id="ag-tokensNote"></small>
+    <label>Extra editorial preferences<textarea rows="3" data-setting="extra" placeholder="Optional; preserve this character’s established relationship…"></textarea></label>
+    </details>
+    <small>One extra model request per review. Recent chat and character details go to the chosen model. No API keys stored here.</small>
+    <div class="ag-actions">
+      <button type="button" class="menu_button" id="ag-scan">Scan latest reply</button>
+      <button type="button" class="menu_button" id="ag-cancel">Cancel</button>
+      <button type="button" class="menu_button" id="ag-undo">Undo last edit</button>
+    </div>
+    <div class="ag-status" id="ag-status" role="status" aria-live="polite"></div>
+    <div id="ag-report"></div>
+    <div class="ag-actions"><button type="button" class="menu_button" id="ag-apply">Apply edits</button><button type="button" class="menu_button" id="ag-discard">Discard</button></div>
+    <button type="button" class="menu_button" id="ag-reset">Reset settings</button>
+  </div></details>`;
+  target.append(root);
+  root.addEventListener('change',ev=>{
+    const el=ev.target,k=el.dataset.setting;if(!k)return;
+    const next=cfg();next[k]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
+    if(busy)cancel('Settings changed.');preview=null;save(next);reflect();
+  });
+  field('scan').onclick=()=>void scan(latestIndex());
+  field('test').onclick=()=>void testConnection();
+  field('cancel').onclick=()=>cancel();
+  field('apply').onclick=()=>void applyPreview();
+  field('discard').onclick=()=>{preview=null;status('Discarded. Original preserved.');updateActions();};
+  field('undo').onclick=async()=>{
+    if(!undo||busy)return;
+    const u=undo;busy=true;updateActions();
+    try{if(!u.snap)throw Error('Original message unavailable.');await commit(ctx(),u.snap,u.text);reviewed.set(u.snap.message,{text:u.text,swipe:u.snap.swipe});undo=null;status('Original reply restored.');clearReport();}
+    catch(e){status(e.message);undo=null;}finally{busy=false;updateActions();}
+  };
+  field('reset').onclick=()=>{cancel('Defaults restored.');save({...DEFAULTS});reflect();};
+  syncInjection();reflect();status(lastStatus);setupEvents();
+}
+function boot(){if(!globalThis.SillyTavern?.getContext)return;const c=ctx();const e=c.event_types??c.eventTypes;if(e?.APP_READY)c.eventSource.on(e.APP_READY,mount);mount();}
+if(typeof document!=='undefined'){
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+}
+export function onDisable(){cancel('Disabled.');try{ctx().setExtensionPrompt?.(KEY,'',1,0,false,0)}catch{}for(const [src,type,fn]of listeners)src.removeListener?.(type,fn);listeners=[];root?.remove();root=null;initialized=false;}
+export function onEnable(){mount();}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {settings,splitParagraphs,applyPatches,makeRequest,snapshot,isCurrent,commit,extractContext} from '../core.js';
+import {settings,splitParagraphs,applyPatches,makeRequest,reviewCues,snapshot,isCurrent,commit,extractContext} from '../core.js';
 const original='*Mira finds the new student impossibly magnetic and looks at him with overwhelming admiration.*\n\n"Please open your book to page twelve."\n\n*The teacher writes the assignment on the board.*';
 const replacement='*Mira raises one eyebrow at the new student, then looks down at her open notebook.*';
 const patch=(id=1,extra={})=>({id,category:'favoritism',severity:3,reason:'Unearned fascination',replacement,...extra});
@@ -105,4 +105,42 @@ test('global maximum still applies to expanded paragraphs',()=>{
 test('length hints included in editor payload',()=>{
  const r=JSON.parse(makeRequest(original,[],{},{}));
  assert.equal(r.paragraphs[0].originalWords,original.split('\n\n')[0].split(/\s+/).length);
+});
+
+test('context cues surface indirect romantic coding, spectator jealousy, and favoritism across paragraphs',()=>{
+ const t=['*The entire class falls silent in collective disbelief.*','*Mira blushes crimson, not from romance.*','"No, we have only just met."','*She remains breathless and flustered.*','*A classmate shakes with jealousy.*','*Another finds him fascinating.*','*The teacher opens a book.*'].join('\n\n');
+ const cues=reviewCues(t);
+ assert.deepEqual(cues.map(c=>c.id),[1,2,4,5,6]);
+ assert(cues.find(c=>c.id===2).categories.includes('attraction'));
+ assert(cues.find(c=>c.id===5).categories.includes('spotlight'));
+ const r=JSON.parse(makeRequest(t,[],{},{}));
+ assert.deepEqual(r.contextualReviewCues,cues);
+ assert(r.instructions.some(i=>i.includes('cumulative bias')));
+ assert(r.instructions.some(i=>i.includes('surrounding narration')));
+});
+test('context cues respect category toggles and protected text',()=>{
+ const t='*She blushes.*\n\n<think>jealousy and fascination</think>\n\n*The entire class stares.*';
+ assert.deepEqual(reviewCues(t,{attraction:false}),[{id:3,categories:['spotlight']}]);
+ assert.deepEqual(reviewCues(t,{attraction:false,spotlight:false}),[]);
+});
+test('a contextual cue is not an automatic edit or a violation',()=>{
+ const t='*Her cheeks flush in the heat as she greets her spouse.*';
+ assert.equal(reviewCues(t).length,1);
+ assert.equal(applyPatches(t,json()).text,t);
+ assert.equal(applyPatches(t,json()).edits.length,0);
+});
+test('balanced mode allows multiple clear paragraphs while preserving neutral dialogue and word count',()=>{
+ const a='*The entire class freezes in utter disbelief at his question.*';
+ const b='*Mira flushes crimson and stammers in a breathless voice.*';
+ const c='“No, we have only just met.”';
+ const d='*The other student watches with envy and barely suppressed jealousy.*';
+ const t=[a,b,c,d].join('\n\n');
+ const r=applyPatches(t,json(
+   patch(1,{category:'spotlight',severity:2,replacement:'*Two nearby students glance up briefly before returning to their notes.*'}),
+   patch(2,{category:'attraction',severity:2,replacement:'*Mira pauses and turns back toward her open notebook.*'}),
+   patch(4,{category:'spotlight',severity:2,replacement:'*The other student adjusts his chair and opens his textbook.*'})
+ ));
+ assert.deepEqual(r.edits.map(e=>e.id),[1,2,4]);
+ assert(r.text.includes(c));
+ assert(r.ratio>=.9&&r.ratio<=1.25);
 });

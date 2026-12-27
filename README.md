@@ -1,4 +1,4 @@
-# ST Anti-Glaze 1.0.3
+# ST Anti-Glaze 1.0.4
 
 A standalone SillyTavern UI extension for independent NPCs, earned relationships and grounded narration. No server plugin, no npm installation, no external libraries.
 
@@ -62,6 +62,10 @@ One extra model request per review. There is no retry loop. Depending on your pr
 | Minimum length | 0.90 | Never accept a result shorter than 90% of original words. |
 | Maximum length | 1.25 | Reject excessive expansion; no padding just to hit a count. |
 | Extra preferences | Empty | Optional character-specific editing guidance. |
+
+## Contextual detection (v1.0.4)
+
+The editor now reviews the entire scene before deciding on paragraph patches. Lightweight contextual cues highlight possible romantic overreaction, repeated audience shock, jealousy, unearned admiration and other favoritism. They are not automatic violations and do not delete text. The editor is instructed to consider adjacent paragraphs, proportionality, established relationships and character traits, including rejection undermined by prolonged romantic-coded narration. Ordinary embarrassment and earned affection remain valid. Balanced mode can catch a clear cumulative pattern even if individual paragraphs are ambiguous. The same length/format safeguards and one-review-request workflow remain in place. Detection is model-dependent rather than guaranteed.
 
 ## Safeguards and limits
 

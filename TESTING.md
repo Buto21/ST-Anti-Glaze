@@ -17,3 +17,10 @@ Toast messages use text content, expire automatically, and respect individual no
 8. Test a refused or disconnected model; confirm the response remains unchanged and an error is displayed. Test separate profile, if desired, then switch back to Current.
 9. Try a group chat, then re-enable Stepped Thinking if it was disabled. Verify no interference. Do not run multiple automatic rewriters simultaneously.
 10. Toggle Enable OFF and reload. Confirm no editor requests or preventive prompts run.
+
+
+## Fast review smoke test (v1.0.6)
+- Select Fast; generate a neutral response with no obvious cues and a neutral player prompt. Confirm the local-skipped status, no external editor request, and unchanged text. Manually scan the same reply; it should call the editor.
+- Generate a reply with an obvious disproportionate reaction, or ask a high-risk prompt (such as claiming to be smarter than everyone). Confirm one review and an elapsed request time in the report.
+- Select Thorough, then generate a neutral reply. Confirm the editor reviews it. Compare actual timings on the same model and comparable chat without confusing model speed with token savings.
+- Inspect compact range edits and full paragraph edits in the report. Confirm unaffected sections stay exact, formatting/word count safeguards still apply, and the editor corrects the behavior rather than only a superlative.

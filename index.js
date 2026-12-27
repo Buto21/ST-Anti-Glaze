@@ -1,4 +1,4 @@
-import { DEFAULTS, PREVENTION, EDITOR, settings, makeRequest, applyPatches, snapshot, isCurrent, extractContext, commit, words } from './core.js';
+import { DEFAULTS, PREVENTION, EDITOR, settings, planReview, makeRequest, applyPatches, snapshot, isCurrent, extractContext, commit, words } from './core.js';
 import { createReviewScheduler } from './auto-review.js';
 import { correctionLabel, createBadgeTracker, feedbackAllowed, createToastController } from './feedback.js';
 const KEY='st_anti_glaze';
@@ -64,7 +64,7 @@ function reflect(){
   });
   fillProfiles();
   field('profileId').disabled=s.connection!=='profile';
-  field('tokensNote').textContent='Requested output budget. Provider limits may be lower.';
+  field('tokensNote').textContent=s.reviewStrategy==='adaptive'?'Fast reviews use up to 6 recent messages and 12,000 history characters (or your lower limits). Thorough uses the full configured limits. Provider output limits may be lower.':'Requested output budget. Provider limits may be lower.';
   updateActions();refreshBadges();
 }
 function updateActions(){
@@ -75,11 +75,12 @@ function updateActions(){
   field('discard').disabled=!preview;
   field('undo').disabled=busy||!undo;
 }
-function renderReport(result,snap){
+function renderReport(result,snap,elapsed){
   const panel=field('report');panel.replaceChildren();
   const head=document.createElement('p');
   head.textContent=result.edits.length? result.edits.length+' targeted edit(s) · '+Math.round(result.ratio*100)+'% length retained · '+words(snap.text)+' → '+words(result.text)+' words.':result.skipped?.length?'No safe changes applied. Original preserved.':'No qualifying glazing detected.';
   panel.append(head);
+  if(Number.isFinite(elapsed)){const timing=document.createElement('small');timing.textContent='Editor request: '+elapsed.toFixed(1)+'s';panel.append(timing);}
   if(result.skipped?.length){
     const skipped=document.createElement("details");const heading=document.createElement("summary");heading.textContent=result.skipped.length+" unsafe proposed edit(s) skipped";skipped.append(heading);
     for(const item of result.skipped){const p=document.createElement("p");p.textContent="Paragraph "+item.id+": "+item.why;skipped.append(p);}panel.append(skipped);
@@ -122,7 +123,8 @@ async function withRequest(prompt,s,signal){
   let timeoutId;
   const work=request(prompt,s,signal);
   // Keep the lock until the underlying API settles, even if the UI timeout wins.
-  activeRun.work=work;
+  const run=activeRun;run.work=work;run.settled=false;
+  work.then(()=>{run.settled=true;},()=>{run.settled=true;});
   try{
     return await Promise.race([work,new Promise((_,reject)=>{
       timeoutId=setTimeout(()=>{reject(Error('Editor timed out. Original preserved.'));controller?.abort();},s.timeout*1000);
@@ -131,8 +133,11 @@ async function withRequest(prompt,s,signal){
 }
 async function finish(){
   const run=activeRun;
+  let waitingStatus;
+  if(run?.work&&!run.settled){waitingStatus=lastStatus;status(waitingStatus+' Waiting for the underlying request to end…');}
   if(run?.work) {try{await run.work}catch{}}
   if(activeRun!==run)return;
+  if(waitingStatus&&lastStatus===waitingStatus+' Waiting for the underlying request to end…')status(waitingStatus);
   busy=false;activeRun=null;controller=null;updateActions();
 }
 async function applyPreview(){
@@ -159,15 +164,24 @@ async function scan(index,automatic=false){
   // A failed automatic attempt must not retry on duplicate UI events. Manual scan stays available.
   if(automatic)reviewed.set(snap.message,{text:snap.text,swipe:snap.swipe});
   autoQueue?.cancel();
+  let lastUser;for(let i=index-1;i>=0;i--){if(c.chat[i].is_user&&!c.chat[i].is_system){lastUser=c.chat[i];break;}}
+  const plan=planReview(snap.text,s,automatic,lastUser?.mes);
+  if(!plan.review){
+    preview=null;clearReport();updateActions();
+    status(plan.reason==='protected'?'No editable paragraphs. No API request.':'Fast check: no obvious glazing cues. Skipped API review. Scan manually for a full check.');
+    return;
+  }
   busy=true;preview=null;controller=new AbortController();activeRun={native:s.connection==='current',work:null};const runEpoch=epoch;
   updateActions();clearReport();status('Reviewing reply…');
   try{
     const data=extractContext(c,index,s);
-    const prompt=makeRequest(snap.text,data.history,data.character,s);
+    const prompt=makeRequest(snap.text,data.history,data.character,s,plan.cues);
+    const requestStarted=performance.now();
     const raw=await withRequest(prompt,s,controller.signal);
+    const elapsed=(performance.now()-requestStarted)/1000;
     if(runEpoch!==epoch || !cfg().enabled || !isCurrent(ctx(),snap) || ctx().isGenerating?.())throw Error('Chat or generation changed during review. Original preserved.');
     const result=applyPatches(snap.text,raw,s);
-    renderReport(result,snap);
+    renderReport(result,snap,elapsed);
     reviewed.set(snap.message,{text:snap.text,swipe:snap.swipe});
     if(!result.edits.length){if(result.skipped?.length){status('Review complete; '+result.skipped.length+' unsafe proposed edit(s) skipped. Original preserved.');notify('info','Glazing detected, but proposed edits were unsafe. Original preserved.');}else{status('Clean reply. No changes.');notify('clean','Review complete. No glazing detected.');}return;}
     if(s.mode==='detect'){status('Detected '+result.edits.length+' issue(s); detection only.');notify('info',result.edits.length+' issue(s) detected. No text changed.');return;}
@@ -175,7 +189,7 @@ async function scan(index,automatic=false){
     await commit(ctx(),snap,result.text);
     undo={snap:snapshot(ctx(),index),text:snap.text,priorBadge:correctionFeedback(snap,result)};
     reviewed.set(snap.message,{text:result.text,swipe:snap.swipe});
-    status('Corrected '+result.edits.length+' paragraph(s). '+Math.round(result.ratio*100)+'% length retained.'+(result.skipped?.length?' '+result.skipped.length+' unsafe edit(s) skipped.':''));
+    status('Corrected '+result.edits.length+' paragraph(s). '+Math.round(result.ratio*100)+'% length retained. Editor: '+elapsed.toFixed(1)+'s.'+(result.skipped?.length?' '+result.skipped.length+' unsafe edit(s) skipped.':''));
   }catch(e){status(e?.message||'Review failed. Original preserved.');if(runEpoch===epoch)notify('error','Review failed. Original preserved. Open Anti-Glaze for details.');}
   finally{await finish();}
 }
@@ -228,7 +242,7 @@ function mount(){
   root=document.createElement('section');root.id='st-anti-glaze';
   // Static markup only; all model/user data added with textContent.
   root.innerHTML=`
-  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.5</span></summary>
+  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.6</span></summary>
   <div class="ag-body">
     <p>Keep characters independent. Edit only biased paragraphs, not entire replies.</p>
     <div class="ag-col">
@@ -236,6 +250,8 @@ function mount(){
       <label><input type="checkbox" data-setting="auto"> Auto-review completed replies</label>
       <label><input type="checkbox" data-setting="prevention"> Inject short autonomy prompt before generation</label>
     </div>
+    <label for="ag-reviewStrategy">Review speed</label><select id="ag-reviewStrategy" data-setting="reviewStrategy"><option value="adaptive">Fast (cue-triggered, recommended)</option><option value="thorough">Thorough (every reply)</option></select>
+    <small>Fast checks the reply locally before calling the editor. It can miss subtle bias; manual scan always bypasses the cue filter.</small>
     <label for="ag-mode">Correction mode</label><select id="ag-mode" data-setting="mode"><option value="apply">Automatic targeted correction</option><option value="preview">Preview and approve edits</option><option value="detect">Detect only</option></select>
     <label for="ag-sensitivity">Sensitivity</label><select id="ag-sensitivity" data-setting="sensitivity"><option value="gentle">Gentle (severe cases)</option><option value="balanced">Balanced (recommended)</option><option value="strict">Strict (subtle favoritism too)</option></select>
     <div class="ag-box"><strong>Detect</strong><div class="ag-col">
@@ -266,7 +282,7 @@ function mount(){
     </div><small id="ag-tokensNote"></small>
     <label>Extra editorial preferences<textarea rows="3" data-setting="extra" placeholder="Optional; preserve this character’s established relationship…"></textarea></label>
     </details>
-    <small>One extra model request per review. Recent chat and character details go to the chosen model. No API keys stored here.</small>
+    <small>At most one extra model request per review. Fast mode may skip the request entirely. Recent chat and character details go to the chosen model. No API keys stored here.</small>
     <div class="ag-actions">
       <button type="button" class="menu_button" id="ag-scan">Scan latest reply</button>
       <button type="button" class="menu_button" id="ag-cancel">Cancel</button>

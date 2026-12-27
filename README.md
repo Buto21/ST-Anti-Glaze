@@ -1,4 +1,4 @@
-# ST Anti-Glaze 1.0.5
+# ST Anti-Glaze 1.0.6
 
 A standalone SillyTavern UI extension for independent NPCs, earned relationships and grounded narration. No server plugin, no npm installation, no external libraries.
 
@@ -26,10 +26,10 @@ For the manual ZIP route, install on the machine hosting Tavern. For mobile inst
 
 ## Plug and play
 
-Defaults are enabled, automatic review, automatic targeted correction, balanced sensitivity, all four categories, 90% minimum overall length, 4,096 editor output tokens and the active Tavern connection. The short preventive prompt is enabled. You can use Preview and approve edits if you prefer to inspect them first.
+Defaults are enabled, automatic review, Fast (cue-triggered) review speed, automatic targeted correction, balanced sensitivity, all four categories, 90% minimum overall length, 4,096 editor output tokens and the active Tavern connection. The short preventive prompt is enabled. You can use Preview and approve edits if you prefer to inspect them first.
 
 - Start a clean chat. Try a normal greeting, then an arrogant claim, then an early romantic advance.
-- The editor reviews each completed generated assistant reply and asks for JSON containing only changed paragraph IDs and complete replacement paragraphs. It never asks Tavern to regenerate the whole chat reply.
+- The editor reviews each completed generated assistant reply and asks for JSON containing only changed paragraph IDs and either compact numbered-section replacements or full replacement paragraphs. It never asks Tavern to regenerate the whole chat reply.
 - A report lists specific edits, reasons, severity, and original/corrected paragraphs. Unchanged text and separators are kept verbatim.
 - Use **Scan latest reply** to manually review the last assistant turn (before sending another user message). Use **Undo last edit** to restore the most recent correction if it is still on the same chat/swipe and has not been edited. Undo is session-local; it is cleared on a chat switch/reload. Preview mode supports Apply and Discard. Detection-only mode never changes messages.
 - The extension does not edit model-generated reasoning stored separately in `extra.reasoning`. Inline reasoning blocks, code fences, HUD-like lines and structural tags are excluded. No hidden relationship meter is imposed.
@@ -44,19 +44,20 @@ Version 1.0.2 adds non-blocking correction and clean-review pop-ups, error alert
 
 **Separate Connection Manager profile:** create a profile in Tavern first, using your desired editing API/model (NanoGPT works when configured as a supported Tavern connection). Select the profile in Anti-Glaze and run Test connection. This uses Tavern's ConnectionManagerRequestService; it does not switch your active roleplay model or store your key. Profiles and compatibility depend on your Tavern build. If the profile is unavailable, the extension reports an error instead of silently using another provider. The test sends only a synthetic test prompt, not chat content.
 
-One extra model request per review. There is no retry loop. Depending on your provider this can consume tokens/credits and add latency. The preventive prompt adds a small number of tokens to the main generation. The selected provider receives the current reply, recent conversation text, and a bounded character description/personality/scenario. Full live lorebook injection is not included in the editor request; recent scene history and card details are used, and the main RP still uses its normal lorebook. No extra network endpoints, telemetry, credentials, or external storage are used.
+At most one extra model request per review; Fast mode can skip it entirely. There is no retry loop. Depending on your provider this can consume tokens/credits and add latency. The preventive prompt adds a small number of tokens to the main generation. The selected provider receives the current reply, recent conversation text, and a bounded character description/personality/scenario. Full live lorebook injection is not included in the editor request; recent scene history and card details are used, and the main RP still uses its normal lorebook. No extra network endpoints, telemetry, credentials, or external storage are used.
 
 ## Settings
 
 | Setting | Default | What it does |
 |---|---|---|
 | Auto-review | On | Review new completed replies. Turn off for manual use. |
+| Review speed | Fast | Local cue check before automatic API requests, compact context; Thorough reviews every reply using configured limits. Manual scans bypass the cue filter. |
 | Correction mode | Automatic | Apply valid patches; Preview or Detect only available. |
 | Sensitivity | Balanced | Gentle targets severity 3–4; balanced 2–4; strict 1–4. |
 | Preventive prompt | On | Pre-generation autonomy guidance using Tavern's extension prompt API. |
 | Categories | All on | Sycophancy, narrator bias, premature attraction, excessive spotlight. |
-| History messages | 12 | Number of prior non-system messages sent to the editor. |
-| History character cap | 24,000 | Upper bound for recent history text; character card and target reply are additional. |
+| History messages | 12 | Maximum prior non-system messages; Fast caps at 6. |
+| History character cap | 24,000 | Upper bound for recent history text; Fast caps at 12,000. Character card and target reply are additional. |
 | Output tokens | 4,096 | Requested editor output budget. Raise for unusually long edits. |
 | Timeout | 90 s | Stops applying late output. Native raw calls may continue until the API settles. |
 | Minimum length | 0.90 | Never accept a result shorter than 90% of original words. |
@@ -70,6 +71,12 @@ The editor now reviews the entire scene before deciding on paragraph patches. Li
 ## Formatting fix (v1.0.5)
 
 The validator now allows balanced italic narration and quoted dialogue to move within a paragraph rather than requiring identical start/end markers. It can restore omitted full-paragraph emphasis for unquoted prose. Clearly paired double-quoted dialogue can also recover omitted narration italics. Broken emphasis, ambiguous flattened formatting, new protected formatting and unsafe word counts are still rejected. It checks common roleplay emphasis conventions, not the full CommonMark grammar.
+
+## Faster reviews (v1.0.6)
+
+Fast is the default for new and existing settings without an explicit speed preference. A lightweight local cue filter checks the new reply and high-risk player prompts before automatic review. If it sees neither, it skips the model request entirely and displays a distinct status, not a claim that the reply is clean. This heuristic can miss indirect or unusual bias; **Scan latest reply** bypasses it. Select Thorough to review every reply with the full configured history limits. Fast mode uses at most 6 recent messages, 12,000 history characters (6,000 per message), and smaller card fields, or lower configured limits. Protected target paragraphs are represented by placeholders in Fast mode and retained unchanged. Context reduction can lose older relationship evidence; use Thorough for continuity-sensitive scenes.
+
+Both modes support complete paragraph replacements and shorter numbered-section replacements. Ranges must reference valid, non-overlapping source segments; they pass the same full-paragraph formatting and length checks. The editor is explicitly asked to change disproportionate behavior rather than just tone down wording. This is still model-dependent and cannot guarantee semantic correctness. Reports show elapsed editor request time, which depends on the selected model/provider. No automatic provider/model switch or additional model call is made.
 
 ## Safeguards and limits
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {settings,splitParagraphs,applyPatches,makeRequest,reviewCues,normalizeRoleplayFormatting,snapshot,isCurrent,commit,extractContext} from '../core.js';
+import {settings,splitParagraphs,applyPatches,makeRequest,reviewCues,planReview,textSegments,replaceRanges,normalizeRoleplayFormatting,snapshot,isCurrent,commit,extractContext} from '../core.js';
 const original='*Mira finds the new student impossibly magnetic and looks at him with overwhelming admiration.*\n\n"Please open your book to page twelve."\n\n*The teacher writes the assignment on the board.*';
 const replacement='*Mira raises one eyebrow at the new student, then looks down at her open notebook.*';
 const patch=(id=1,extra={})=>({id,category:'favoritism',severity:3,reason:'Unearned fascination',replacement,...extra});
@@ -187,4 +187,80 @@ test('unambiguous mixed dialogue can recover omitted narration italics without c
  const after='“No.” Mira opens her textbook.';
  assert.equal(normalizeRoleplayFormatting(before,after),'“No.” *Mira opens her textbook.*');
  assert.equal(normalizeRoleplayFormatting(before,'Mira pauses. “No.” She resumes reading.'),'*Mira pauses.* “No.” *She resumes reading.*');
+});
+
+test('fast auto-review skips clean-looking text but manual and thorough still review it',()=>{
+ const clean='*The teacher writes on the blackboard.*';
+ assert.equal(settings({}).reviewStrategy,'adaptive');
+ assert.equal(planReview(clean).review,false);
+ assert.equal(planReview(clean).reason,'no-cues');
+ assert.equal(planReview(clean,{},false).review,true);
+ assert.equal(planReview(clean,{reviewStrategy:'thorough'}).review,true);
+});
+test('fast scan catches common bias cues and high-risk user prompts, even for a short ambiguous reply',()=>{
+ for(const t of ['*She blushes and stammers.*','*The entire class falls silent.*','"That is next-level confidence!"','*He watches with jealousy.*','*She finds him fascinating.*'])assert.equal(planReview(t).review,true,t);
+ assert.equal(planReview('"Yes."',{},true,'Do you like me?').review,true);
+ assert.equal(planReview('"You might be."',{},true,'I am smarter than everyone.').review,true);
+ assert.equal(planReview('"Yes."',{},true,'Is this your textbook?').review,false);
+});
+test('protected-only material and disabled cues do not trigger API scans in fast mode',()=>{
+ assert.equal(planReview('<think>jealousy</think>',{},false).review,false);
+ assert.equal(planReview('*She blushes.*',{attraction:false}).review,false);
+});
+test('adaptive context caps history without changing stored settings; thorough retains larger context',()=>{
+ const c=mock();
+ c.chat=Array.from({length:12},(_,i)=>({name:'NPC',is_user:i%2===0,mes:String(i).padEnd(3000,'x')})).concat(c.chat[1]);
+ c.characterId=0;c.characters=[{data:{description:'a'.repeat(6000),personality:'b'.repeat(3000),scenario:'c'.repeat(3000)}}];
+ const s=settings({history:12,contextChars:24000});
+ const fast=extractContext(c,12,s);
+ const thorough=extractContext(c,12,{...s,reviewStrategy:'thorough'});
+ const len=t=>t.history.reduce((n,m)=>n+m.text.length,0);
+ assert(fast.history.length<=6);
+ assert(len(fast)<=12000);
+ assert.equal(fast.history.at(-1).text[0],'1');
+ assert.equal(len(thorough),24000);
+ assert.equal(fast.character.description.length,3500);
+ assert.equal(thorough.character.description.length,6000);
+ assert.equal(s.history,12);assert.equal(s.contextChars,24000);
+});
+test('numbered segments preserve external whitespace and untouched sentences when applied',()=>{
+ const src='  *Mira opens her notebook.  She is struck by his incredible confidence.\tShe continues reading.*  ';
+ const chunks=textSegments(src);
+ assert.deepEqual(chunks.map(c=>c.text),['*Mira opens her notebook.','She is struck by his incredible confidence.','She continues reading.*']);
+ const replacement='She considers his unsupported claim with skepticism.';
+ const expected='  *Mira opens her notebook.  '+replacement+'\tShe continues reading.*  ';
+ assert.equal(replaceRanges(src,[{from:2,to:2,text:replacement}]),expected);
+ const r=applyPatches(src,json({id:1,category:'favoritism',severity:3,reason:'Unearned admiration',ranges:[{from:2,to:2,text:replacement}]}));
+ assert.equal(r.edits.length,1);assert.equal(r.text,expected);
+});
+test('consecutive segment ranges may fix a whole reaction without touching unrelated narration',()=>{
+ const src='*She closes her book. She blushes crimson. Her heart races with fascination. She picks up a pen.*';
+ const r=applyPatches(src,json({id:1,category:'attraction',severity:3,reason:'Unearned attraction',ranges:[{from:2,to:3,text:'She frowns at the remark. She glances at the assignment.'}]}));
+ assert.equal(r.text,'*She closes her book. She frowns at the remark. She glances at the assignment. She picks up a pen.*');
+});
+test('bad, overlapping, unnumbered and out-of-bounds ranges cannot edit a paragraph',()=>{
+ const src='*Mira opens her notebook. She finds him fascinating. She resumes reading.*';
+ for(const ranges of [[{from:0,to:1,text:'No.'}],[{from:2,to:4,text:'No.'}],[{from:2,to:3,text:'No.'},{from:3,to:3,text:'No.'}],[{from:1,to:1,text:' '}]]) {
+   const r=applyPatches(src,json({id:1,category:'favoritism',severity:3,reason:'bad',ranges}));
+   assert.equal(r.text,src);assert.equal(r.skipped.length,1);
+ }
+ assert.equal(replaceRanges('Only one segment.',[{from:1,to:1,text:'New.'}]),null);
+});
+test('segment edits still enforce emphasis, length and protected-text safeguards',()=>{
+ const src='*Mira opens her notebook. She finds him fascinating. She resumes reading.*';
+ for(const replacement of ['*broken emphasis.','HP: 100.','<think>hidden</think>','A.\n\nB.']){
+   const r=applyPatches(src,json({id:1,category:'favoritism',severity:3,reason:'bad',ranges:[{from:1,to:2,text:replacement}]}));
+   assert.equal(r.text,src);assert.equal(r.skipped.length,1);
+ }
+});
+test('prompt sends numbered text only once, does not expose protected content in fast mode',()=>{
+ const t='<think>hidden words</think>\n\n*Mira opens her notebook. She finds him fascinating. She continues reading.*';
+ const fast=JSON.parse(makeRequest(t,[],{},{}));
+ assert.equal(fast.paragraphs[0].text,'[Protected; do not edit]');
+ assert.equal(fast.paragraphs[1].text,undefined);
+ assert.deepEqual(fast.paragraphs[1].segments.map(x=>x.n),[1,2,3]);
+ assert(!JSON.stringify(fast).includes('hidden words'));
+ const thorough=JSON.parse(makeRequest(t,[],{},{reviewStrategy:'thorough'}));
+ assert.equal(thorough.paragraphs[0].text,'<think>hidden words</think>');
+ assert(fast.instructions.some(i=>i.includes('underlying')||i.includes('actual social behavior')));
 });

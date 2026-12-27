@@ -1,1 +1,1 @@
-{"name":"st-anti-glaze","version":"1.0.5","private":true,"type":"module","scripts":{"test":"node --test tests/*.test.js"}}
+{"name":"st-anti-glaze","version":"1.0.6","private":true,"type":"module","scripts":{"test":"node --test tests/*.test.js"}}

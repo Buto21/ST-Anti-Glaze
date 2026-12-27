@@ -1,12 +1,46 @@
 import { DEFAULTS, PREVENTION, EDITOR, settings, makeRequest, applyPatches, snapshot, isCurrent, extractContext, commit, words } from './core.js';
 import { createReviewScheduler } from './auto-review.js';
+import { correctionLabel, createBadgeTracker, feedbackAllowed, createToastController } from './feedback.js';
 const KEY='st_anti_glaze';
 const ctx=()=>globalThis.SillyTavern.getContext();
 let root, busy=false, undo=null, epoch=0, controller=null, activeRun=null, autoQueue=null, preview=null, lastStatus='Ready', initialized=false, listeners=[];
 const reviewed=new WeakMap();
+const badges=createBadgeTracker();
+let toast;
 const cfg=()=>settings(ctx().extensionSettings?.[KEY]);
 const field=id=>root?.querySelector('#ag-'+id);
 function status(t){lastStatus=t;if(field('status'))field('status').textContent=t;}
+function notify(kind,message){
+  if(!feedbackAllowed(cfg(),kind)||typeof document==='undefined')return;
+  try{toast??=createToastController(document);toast.show(kind,message);}catch(e){console.warn('[ST Anti-Glaze] Notification render:',e);}
+}
+function renderBadge(index){
+  if(typeof document==='undefined'||!Number.isInteger(index)||index<0)return;
+  const mes=document.querySelector('#chat [mesid="'+index+'"]');
+  if(!mes)return;
+  mes.querySelectorAll('.ag-message-badge').forEach(el=>el.remove());
+  const s=cfg();
+  if(!s.enabled||!s.showBadges)return;
+  const info=badges.get(snapshot(ctx(),index)),text=mes.querySelector('.mes_text');
+  if(!info||!text)return;
+  const badge=document.createElement('div');badge.className='ag-message-badge';
+  badge.textContent='✓ Anti-Glaze · '+correctionLabel(info.count,info.ratio);
+  badge.title='Targeted correction applied to this reply in this browser session.';
+  text.insertAdjacentElement('afterend',badge);
+}
+function refreshBadges(){
+  if(typeof document==='undefined')return;
+  document.querySelectorAll('#chat .ag-message-badge').forEach(el=>el.remove());
+  if(!cfg().enabled||!cfg().showBadges)return;
+  for(const el of document.querySelectorAll('#chat [mesid]'))renderBadge(Number(el.getAttribute('mesid')));
+}
+function correctionFeedback(snap,result){
+  const old=badges.record(snap,result);
+  try {renderBadge(snap.index);} catch(e){console.warn('[ST Anti-Glaze] Badge render:',e);}
+  const label=correctionLabel(result.edits.length,result.ratio);
+  notify('success',label);
+  return old;
+}
 function save(s){ctx().extensionSettings[KEY]=settings(s);ctx().saveSettingsDebounced();syncInjection();}
 function syncInjection(){
   const c=ctx(), s=cfg();
@@ -31,7 +65,7 @@ function reflect(){
   fillProfiles();
   field('profileId').disabled=s.connection!=='profile';
   field('tokensNote').textContent='Requested output budget. Provider limits may be lower.';
-  updateActions();
+  updateActions();refreshBadges();
 }
 function updateActions(){
   if(!root)return;
@@ -103,10 +137,10 @@ async function applyPreview(){
   busy=true;updateActions();
   try{
     await commit(ctx(),p.snap,p.result.text);
-    undo={snap:snapshot(ctx(),p.snap.index),text:p.snap.text};
+    undo={snap:snapshot(ctx(),p.snap.index),text:p.snap.text,priorBadge:correctionFeedback(p.snap,p.result)};
     reviewed.set(p.snap.message,{text:p.result.text,swipe:p.snap.swipe});
     preview=null;status('Applied '+p.result.edits.length+' edit(s). Original available via Undo.');
-  }catch(e){status(e.message);preview=null;}
+  }catch(e){status(e.message);preview=null;notify('error','Could not apply edits. Check Anti-Glaze settings.');}
   finally{busy=false;updateActions();}
 }
 async function scan(index,automatic=false){
@@ -131,14 +165,14 @@ async function scan(index,automatic=false){
     const result=applyPatches(snap.text,raw,s);
     renderReport(result,snap);
     reviewed.set(snap.message,{text:snap.text,swipe:snap.swipe});
-    if(!result.edits.length){status('Clean reply. No changes.');return;}
-    if(s.mode==='detect'){status('Detected '+result.edits.length+' issue(s); detection only.');return;}
-    if(s.mode==='preview'){preview={snap,result};status('Review the edits below, then Apply or Discard.');return;}
+    if(!result.edits.length){status('Clean reply. No changes.');notify('clean','Review complete. No glazing detected.');return;}
+    if(s.mode==='detect'){status('Detected '+result.edits.length+' issue(s); detection only.');notify('info',result.edits.length+' issue(s) detected. No text changed.');return;}
+    if(s.mode==='preview'){preview={snap,result};status('Review the edits below, then Apply or Discard.');notify('info',result.edits.length+' proposed edit(s) ready for review.');return;}
     await commit(ctx(),snap,result.text);
-    undo={snap:snapshot(ctx(),index),text:snap.text};
+    undo={snap:snapshot(ctx(),index),text:snap.text,priorBadge:correctionFeedback(snap,result)};
     reviewed.set(snap.message,{text:result.text,swipe:snap.swipe});
     status('Corrected '+result.edits.length+' paragraph(s). '+Math.round(result.ratio*100)+'% length retained.');
-  }catch(e){status(e?.message||'Review failed. Original preserved.');}
+  }catch(e){status(e?.message||'Review failed. Original preserved.');if(runEpoch===epoch)notify('error','Review failed. Original preserved. Open Anti-Glaze for details.');}
   finally{await finish();}
 }
 async function testConnection(){
@@ -169,13 +203,15 @@ function setupEvents(){
     autoQueue.start(type,options,dryRun);
   });
   addListener(e.MESSAGE_RECEIVED,(id,type)=>{if(!busy)autoQueue.receive(id,type);});
-  addListener(e.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!busy)autoQueue.render(id,type);});
+  addListener(e.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!busy)autoQueue.render(id,type);renderBadge(Number(id));});
   addListener(e.GENERATION_ENDED,()=>autoQueue.end());
   addListener(e.GENERATION_STOPPED,()=>cancel('Generation stopped. No automatic edit.'));
-  addListener(e.CHAT_CHANGED,()=>{cancel('Chat changed.');undo=null;clearReport();syncInjection();updateActions();});
-  addListener(e.MESSAGE_SWIPED,()=>{if(busy)cancel('Swipe changed.');else autoQueue.swipe();preview=null;updateActions();});
-  addListener(e.MESSAGE_DELETED,()=>{cancel('Message deleted.');preview=null;updateActions();});
-  addListener(e.MESSAGE_EDITED,()=>{cancel('Message edited.');preview=null;updateActions();});
+  addListener(e.CHAT_CHANGED,()=>{cancel('Chat changed.');undo=null;clearReport();syncInjection();updateActions();refreshBadges();toast?.dismiss();});
+  addListener(e.MESSAGE_SWIPED,()=>{if(busy)cancel('Swipe changed.');else autoQueue.swipe();preview=null;updateActions();refreshBadges();});
+  addListener(e.MESSAGE_DELETED,()=>{cancel('Message deleted.');preview=null;updateActions();refreshBadges();});
+  addListener(e.MESSAGE_EDITED,()=>{cancel('Message edited.');preview=null;updateActions();refreshBadges();});
+  addListener(e.MESSAGE_UPDATED,()=>refreshBadges());
+  addListener(e.MORE_MESSAGES_LOADED,()=>refreshBadges());
   addListener(e.CONNECTION_PROFILE_LOADED,()=>fillProfiles());
 }
 function mount(){
@@ -188,7 +224,7 @@ function mount(){
   root=document.createElement('section');root.id='st-anti-glaze';
   // Static markup only; all model/user data added with textContent.
   root.innerHTML=`
-  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.1</span></summary>
+  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.2</span></summary>
   <div class="ag-body">
     <p>Keep characters independent. Edit only biased paragraphs, not entire replies.</p>
     <div class="ag-col">
@@ -203,6 +239,15 @@ function mount(){
     <label><input type="checkbox" data-setting="favoritism"> Biased narration</label>
     <label><input type="checkbox" data-setting="attraction"> Unearned romantic attraction</label>
     <label><input type="checkbox" data-setting="spotlight"> NPC obsession and jealousy</label></div></div>
+    <details open class="ag-box"><summary>Notifications</summary>
+    <div class="ag-col ag-feedback-options">
+      <label><input type="checkbox" data-setting="notifyCorrections"> Correction and review-result pop-ups</label>
+      <label><input type="checkbox" data-setting="notifyClean"> Clean reply pop-ups</label>
+      <label><input type="checkbox" data-setting="notifyErrors"> Error pop-ups</label>
+      <label><input type="checkbox" data-setting="showBadges"> Show correction badges below messages</label>
+    </div>
+    <small>Badges are local to this browser session; not part of chat text.</small>
+    </details>
     <details class="ag-box"><summary>Model and safeguards</summary>
     <label for="ag-connection">Editor connection</label><select id="ag-connection" data-setting="connection"><option value="current">Current Tavern model</option><option value="profile">Separate Connection Manager profile</option></select>
     <label for="ag-profileId">Connection profile</label><select id="ag-profileId" data-setting="profileId"></select>
@@ -242,7 +287,7 @@ function mount(){
   field('undo').onclick=async()=>{
     if(!undo||busy)return;
     const u=undo;busy=true;updateActions();
-    try{if(!u.snap)throw Error('Original message unavailable.');await commit(ctx(),u.snap,u.text);reviewed.set(u.snap.message,{text:u.text,swipe:u.snap.swipe});undo=null;status('Original reply restored.');clearReport();}
+    try{if(!u.snap)throw Error('Original message unavailable.');await commit(ctx(),u.snap,u.text);reviewed.set(u.snap.message,{text:u.text,swipe:u.snap.swipe});badges.restore(u.snap,u.priorBadge);renderBadge(u.snap.index);undo=null;status('Original reply restored.');notify('info','Original reply restored.');clearReport();}
     catch(e){status(e.message);undo=null;}finally{busy=false;updateActions();}
   };
   field('reset').onclick=()=>{cancel('Defaults restored.');save({...DEFAULTS});reflect();};
@@ -252,5 +297,5 @@ function boot(){if(!globalThis.SillyTavern?.getContext)return;const c=ctx();cons
 if(typeof document!=='undefined'){
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
 }
-export function onDisable(){cancel('Disabled.');try{ctx().setExtensionPrompt?.(KEY,'',1,0,false,0)}catch{}for(const [src,type,fn]of listeners)src.removeListener?.(type,fn);listeners=[];root?.remove();root=null;initialized=false;}
+export function onDisable(){cancel('Disabled.');try{ctx().setExtensionPrompt?.(KEY,'',1,0,false,0)}catch{}for(const [src,type,fn]of listeners)src.removeListener?.(type,fn);listeners=[];root?.remove();root=null;initialized=false;toast?.dismiss();if(typeof document!=='undefined')document.querySelectorAll('.ag-message-badge').forEach(el=>el.remove());}
 export function onEnable(){mount();}

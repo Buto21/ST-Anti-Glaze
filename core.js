@@ -2,7 +2,8 @@ export const DEFAULTS = Object.freeze({
   enabled: true, auto: true, mode: 'apply', prevention: true, sensitivity: 'balanced',
   history: 12, contextChars: 24000, minLength: 0.9, maxLength: 1.25,
   maxTokens: 4096, timeout: 90, connection: 'current', profileId: '',
-  sycophancy: true, favoritism: true, attraction: true, spotlight: true, extra: ''
+  sycophancy: true, favoritism: true, attraction: true, spotlight: true, extra: '',
+  notifyCorrections: true, notifyClean: true, notifyErrors: true, showBadges: true
 });
 export const PREVENTION = 'Roleplay with independent characters and impartial narration. The player is one participant, not the center of every NPC’s life. Preserve genuine warmth and earned affection, but confidence, insults, ordinary kindness and unsupported claims do not automatically earn admiration, fascination, attraction or respect. Characters can disagree, refuse, reject, become indifferent, pursue their own goals or leave. Never contradict expressed romantic boundaries with unearned hidden attraction. Do not manufacture jealousy or spectators. Keep detailed immersive prose by developing actions, dialogue, surroundings and ongoing events. Never control the player. Do not force hostility or block established affection.';
 export const CATEGORIES = {

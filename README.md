@@ -1,4 +1,4 @@
-# ST Anti-Glaze 1.0.1
+# ST Anti-Glaze 1.0.2
 
 A standalone SillyTavern UI extension for independent NPCs, earned relationships and grounded narration. No server plugin, no npm installation, no external libraries.
 
@@ -33,6 +33,10 @@ Defaults are enabled, automatic review, automatic targeted correction, balanced 
 - A report lists specific edits, reasons, severity, and original/corrected paragraphs. Unchanged text and separators are kept verbatim.
 - Use **Scan latest reply** to manually review the last assistant turn (before sending another user message). Use **Undo last edit** to restore the most recent correction if it is still on the same chat/swipe and has not been edited. Undo is session-local; it is cleared on a chat switch/reload. Preview mode supports Apply and Discard. Detection-only mode never changes messages.
 - The extension does not edit model-generated reasoning stored separately in `extra.reasoning`. Inline reasoning blocks, code fences, HUD-like lines and structural tags are excluded. No hidden relationship meter is imposed.
+
+## Notifications
+
+Version 1.0.2 adds non-blocking correction and clean-review pop-ups, error alerts, and a small badge below corrected messages. Each can be disabled independently under Notifications. Badges are browser-session-local, associated with the exact message text and swipe; they are not added to chat or model context. Undo removes or restores the corresponding badge. The feedback features add no model requests.
 
 ## Model options
 

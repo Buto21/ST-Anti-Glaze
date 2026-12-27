@@ -38,7 +38,7 @@ function correctionFeedback(snap,result){
   const old=badges.record(snap,result);
   try {renderBadge(snap.index);} catch(e){console.warn('[ST Anti-Glaze] Badge render:',e);}
   const label=correctionLabel(result.edits.length,result.ratio);
-  notify('success',label);
+  notify('success',label+(result.skipped?.length?' · '+result.skipped.length+' unsafe edit(s) skipped':''));
   return old;
 }
 function save(s){ctx().extensionSettings[KEY]=settings(s);ctx().saveSettingsDebounced();syncInjection();}
@@ -78,8 +78,12 @@ function updateActions(){
 function renderReport(result,snap){
   const panel=field('report');panel.replaceChildren();
   const head=document.createElement('p');
-  head.textContent=result.edits.length? result.edits.length+' targeted edit(s) · '+Math.round(result.ratio*100)+'% length retained · '+words(snap.text)+' → '+words(result.text)+' words.':'No qualifying glazing detected.';
+  head.textContent=result.edits.length? result.edits.length+' targeted edit(s) · '+Math.round(result.ratio*100)+'% length retained · '+words(snap.text)+' → '+words(result.text)+' words.':result.skipped?.length?'No safe changes applied. Original preserved.':'No qualifying glazing detected.';
   panel.append(head);
+  if(result.skipped?.length){
+    const skipped=document.createElement("details");const heading=document.createElement("summary");heading.textContent=result.skipped.length+" unsafe proposed edit(s) skipped";skipped.append(heading);
+    for(const item of result.skipped){const p=document.createElement("p");p.textContent="Paragraph "+item.id+": "+item.why;skipped.append(p);}panel.append(skipped);
+  }
   for(const edit of result.edits){
     const block=document.createElement('details'), title=document.createElement('summary');
     title.textContent='Paragraph '+edit.id+' · '+edit.category+' · severity '+edit.severity+'/4';block.append(title);
@@ -165,13 +169,13 @@ async function scan(index,automatic=false){
     const result=applyPatches(snap.text,raw,s);
     renderReport(result,snap);
     reviewed.set(snap.message,{text:snap.text,swipe:snap.swipe});
-    if(!result.edits.length){status('Clean reply. No changes.');notify('clean','Review complete. No glazing detected.');return;}
+    if(!result.edits.length){if(result.skipped?.length){status('Review complete; '+result.skipped.length+' unsafe proposed edit(s) skipped. Original preserved.');notify('info','Glazing detected, but proposed edits were unsafe. Original preserved.');}else{status('Clean reply. No changes.');notify('clean','Review complete. No glazing detected.');}return;}
     if(s.mode==='detect'){status('Detected '+result.edits.length+' issue(s); detection only.');notify('info',result.edits.length+' issue(s) detected. No text changed.');return;}
     if(s.mode==='preview'){preview={snap,result};status('Review the edits below, then Apply or Discard.');notify('info',result.edits.length+' proposed edit(s) ready for review.');return;}
     await commit(ctx(),snap,result.text);
     undo={snap:snapshot(ctx(),index),text:snap.text,priorBadge:correctionFeedback(snap,result)};
     reviewed.set(snap.message,{text:result.text,swipe:snap.swipe});
-    status('Corrected '+result.edits.length+' paragraph(s). '+Math.round(result.ratio*100)+'% length retained.');
+    status('Corrected '+result.edits.length+' paragraph(s). '+Math.round(result.ratio*100)+'% length retained.'+(result.skipped?.length?' '+result.skipped.length+' unsafe edit(s) skipped.':''));
   }catch(e){status(e?.message||'Review failed. Original preserved.');if(runEpoch===epoch)notify('error','Review failed. Original preserved. Open Anti-Glaze for details.');}
   finally{await finish();}
 }
@@ -224,7 +228,7 @@ function mount(){
   root=document.createElement('section');root.id='st-anti-glaze';
   // Static markup only; all model/user data added with textContent.
   root.innerHTML=`
-  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.2</span></summary>
+  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.3</span></summary>
   <div class="ag-body">
     <p>Keep characters independent. Edit only biased paragraphs, not entire replies.</p>
     <div class="ag-col">

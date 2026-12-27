@@ -60,10 +60,11 @@ export function makeRequest(text, history, character, options) {
     'Evaluate dialogue AND narration, including NPC psychological assumptions and audience effects. Do not take the player’s claims as facts.',
     'Inspect every editable paragraph. Protected paragraphs are immutable. Only return patches for genuinely biased paragraphs. Leave other paragraphs byte-for-byte unchanged.',
     'Replace biased content with equally substantial observable actions, character-specific dialogue or independent NPC activities, preserving existing facts. Match original paragraph length, perspective and markdown style. Never summarize or truncate. Do not invent filler or force a plot event.',
+    'Each replacement is ONE complete paragraph (no blank-line breaks). Use its originalWords count as a target; preserve approximately 90–110% of its words. Keep final punctuation and outer markdown markers. Do not make a replacement merely to hit a length target.',
     'Severity 1 = slight, 2 = clear, 3 = strong, 4 = extreme. If no clear problem, return patches: [].',
     'Return {"patches":[{"id":1,"category":"favoritism","severity":3,"reason":"short specific reason","replacement":"complete revised paragraph"}]}. Each id must be unique. Include all necessary edits to remove cross-paragraph contradictions. Do not edit protected text. No extra text.'
   ];
-  return JSON.stringify({instructions, categories, extraPreferences:s.extra, character, conversation:history, paragraphs:paragraphs.map(({id,text,protected:p})=>({id,text,protected:p}))});
+  return JSON.stringify({instructions, categories, extraPreferences:s.extra, character, conversation:history, paragraphs:paragraphs.map(({id,text,protected:p})=>({id,text,protected:p,originalWords:words(text)}))});
 }
 function parseJSON(raw) {
   if(typeof raw!=='string') throw Error('Editor returned no text.');
@@ -82,30 +83,50 @@ export function applyPatches(original, raw, options={}) {
   if(!parsed || !Array.isArray(parsed.patches)) throw Error('Missing patches array.');
   const {parts, paragraphs}=splitParagraphs(original);
   if(parsed.patches.length>paragraphs.length) throw Error('Too many patches.');
-  const seen=new Set(), edits=[];
+  const seen=new Set(), candidates=[], skipped=[];
+  function reject(p,why){skipped.push({id:p.id,category:p.category,severity:p.severity,why});}
   for (const p of parsed.patches) {
     const old=paragraphs.find(x=>x.id===p?.id);
+    // A broken patch contract (unknown IDs, duplicates, protected text) still fails closed.
     if(!old || old.protected || seen.has(p.id)) throw Error('Invalid, duplicate or protected paragraph ID.');
     seen.add(p.id);
     if(!Object.hasOwn(CATEGORIES,p.category) || !s[p.category] || !Number.isInteger(p.severity) || p.severity<1 || p.severity>4 ||
        typeof p.reason!=='string' || typeof p.replacement!=='string') throw Error('Malformed patch.');
     if(p.severity<(s.sensitivity==='gentle'?3:s.sensitivity==='strict'?1:2)) continue;
     const oldText=old.text, replacement=p.replacement.trim();
-    if(!replacement || /\r?\n[\t ]*\r?\n/.test(replacement) || /<\/?(?:think|reasoning|script|iframe)\b/i.test(replacement)) throw Error('Invalid replacement formatting.');
-    const ratio=words(replacement)/Math.max(1,words(oldText));
-    if(ratio<Math.min(s.minLength,.8) || ratio>Math.max(s.maxLength,1.5)) throw Error('Replacement length outside safe range.');
-    if(endsComplete(oldText) && !endsComplete(replacement)) throw Error('Replacement may be truncated.');
-    if(JSON.stringify(formatSignature(oldText))!==JSON.stringify(formatSignature(replacement))) throw Error('Roleplay formatting boundary changed.');
+    if(!replacement || /\r?\n[\t ]*\r?\n/.test(replacement) || /<\/?[a-z][^>]*>/i.test(replacement)) {reject(p,'Invalid replacement formatting.');continue;}
+    const beforeWords=words(oldText), afterWords=words(replacement);
+    // Short dialogue can change by several words while remaining proportionate.
+    // The reply-wide minimum/maximum remain strict.
+    const lower=Math.max(1,Math.min(Math.ceil(beforeWords*.65),beforeWords-4));
+    const upper=Math.max(Math.floor(beforeWords*1.7),beforeWords+6);
+    if(afterWords<lower || afterWords>upper) {reject(p,'Paragraph length outside safe range ('+beforeWords+' → '+afterWords+' words; allowed '+lower+'–'+upper+').');continue;}
+    if(endsComplete(oldText) && !endsComplete(replacement)) {reject(p,'Replacement may be truncated.');continue;}
+    if(JSON.stringify(formatSignature(oldText))!==JSON.stringify(formatSignature(replacement))) {reject(p,'Roleplay formatting boundary changed.');continue;}
     const leading=oldText.match(/^\s*/u)[0], trailing=oldText.match(/\s*$/u)[0];
     const next=leading+replacement+trailing;
     if(next===oldText) continue;
-    parts[old.index]=next;
-    edits.push({id:p.id,category:p.category,severity:p.severity,reason:p.reason.slice(0,250),before:oldText,after:next});
+    candidates.push({index:old.index,delta:afterWords-beforeWords,edit:{id:p.id,category:p.category,severity:p.severity,reason:p.reason.slice(0,250),before:oldText,after:next}});
   }
-  const result=parts.join('');
-  const ratio=words(result)/Math.max(1,words(original));
-  if(ratio<s.minLength || ratio>s.maxLength) throw Error('Overall length outside safe range. Original preserved.');
-  return {text:result,edits,ratio};
+  const total=Math.max(1,words(original));
+  let resultCount=total+candidates.reduce((n,c)=>n+c.delta,0);
+  const chosen=[...candidates];
+  // Keep the full reply inside the user's configured word-count bounds; prefer
+  // retaining severe edits. Remove only edits that move length out of bounds.
+  while(resultCount/total<s.minLength || resultCount/total>s.maxLength){
+    const tooShort=resultCount/total<s.minLength;
+    const removable=chosen.filter(c=>tooShort?c.delta<0:c.delta>0)
+      .sort((a,b)=>a.edit.severity-b.edit.severity||Math.abs(b.delta)-Math.abs(a.delta)||a.edit.id-b.edit.id);
+    const item=removable[0];
+    if(!item)break;
+    chosen.splice(chosen.indexOf(item),1);
+    resultCount-=item.delta;
+    reject(item.edit,'Would violate the overall reply length safeguard; original paragraph retained.');
+  }
+  for(const c of chosen)parts[c.index]=c.edit.after;
+  const result=parts.join(''), ratio=words(result)/total;
+  if(ratio<s.minLength || ratio>s.maxLength)throw Error('Overall length outside safe range. Original preserved.');
+  return {text:result,edits:chosen.map(c=>c.edit),ratio,skipped};
 }
 export function snapshot(ctx,index) {
   const message=ctx.chat?.[index];

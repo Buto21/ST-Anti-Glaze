@@ -1,4 +1,4 @@
-# ST Anti-Glaze 1.0.2
+# ST Anti-Glaze 1.0.3
 
 A standalone SillyTavern UI extension for independent NPCs, earned relationships and grounded narration. No server plugin, no npm installation, no external libraries.
 
@@ -65,7 +65,9 @@ One extra model request per review. There is no retry loop. Depending on your pr
 
 ## Safeguards and limits
 
-- Invalid JSON, unknown/duplicate paragraph IDs, attempts to edit protected blocks, suspicious endings, malformed replacements, unexpected category values and length violations reject the result atomically. It is better to leave one questionable response than cut off the scene.
+Version 1.0.3 validates each proposed replacement separately. Unsafe lengths, truncated paragraphs, or formatting mismatches are skipped with a reason, while valid patches may be applied. The full reply must still meet the configured minimum and maximum word counts. An incomplete JSON response or broken patch contract (unknown/duplicate/protected IDs) still rejects the entire review. Partial corrections may leave some favoritism untouched; the report shows skipped paragraphs. No additional API calls are made.
+
+- Invalid JSON, unknown/duplicate paragraph IDs, protected blocks, malformed patch contracts and unexpected category values reject the result atomically. Suspicious endings, formatting and local length violations skip individual patches, and overall word-count bounds remain strict. It is better to leave one questionable response than cut off the scene.
 - Paragraph-end punctuation and outer markdown markers are checked, but perfect prose, formatting and event preservation cannot be verified algorithmically. A model can misjudge what is earned; Preview is available for sensitive scenes.
 - Changes are applied to the active swipe and saved using Tavern's edit/save functions. A stale response is rejected if the chat, message instance, text or swipe changed. A save error triggers best-effort rollback. One original is retained in memory for undo.
 - Auto-review listens to both generated message and completion events independently, coalesces duplicates, and waits for streaming text to settle and does not scan old swipes simply because they are viewed. Group chats may produce multiple messages per generation; v1 prioritizes the last eligible generated reply. Use manual scan for the latest reply when auto skips a busy generation. Stop/continue/swipe behavior varies with Tavern versions; verify before relying on unattended edits.

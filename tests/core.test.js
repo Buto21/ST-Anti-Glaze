@@ -25,13 +25,13 @@ test('duplicate, missing and disabled categories fail closed',()=>{
  assert.throws(()=>applyPatches(original,json(patch()),{favoritism:false}));
 });
 test('truncated replacement and shortened response rejected',()=>{
- assert.throws(()=>applyPatches(original,json(patch(1,{replacement:'*Mira raises one eyebrow at the student, then looks down at her'}))));
- assert.throws(()=>applyPatches(original,json(patch(1,{replacement:'*Mira looks down.*'}))));
+ const a=applyPatches(original,json(patch(1,{replacement:'*Mira raises one eyebrow at the student, then looks down at her'})));assert.equal(a.text,original);assert.equal(a.skipped.length,1);
+ const b=applyPatches(original,json(patch(1,{replacement:'*Mira looks down.*'})));assert.equal(b.text,original);assert.equal(b.skipped.length,1);
 });
 test('replacing entire message with disproportionately short fragments rejected',()=>{
  const t='*'+('She looks at the door and sighs. '.repeat(8)).trim()+'*';
  const small='*'+('She looks at the door and sighs. '.repeat(6)).trim()+'*';
- assert.throws(()=>applyPatches(t,json(patch(1,{replacement:small}))));
+ const r=applyPatches(t,json(patch(1,{replacement:small})));assert.equal(r.text,t);assert.equal(r.skipped.length,1);
 });
 test('protect code, HUD and reasoning across paragraphs',()=>{
  const t='<think>private\n\nmore thoughts</think>\n\n    ```js\ncode\n\nmore code\n```\n\nHP: 100\n\n'+original;
@@ -75,4 +75,34 @@ test('save failure rolls back text and swipe',async()=>{
 test('user/system messages never eligible; bounded recent context',()=>{
  const c=mock();assert.equal(snapshot(c,0),null);
  const data=extractContext(c,1,{history:2});assert.equal(data.history.length,1);assert.equal(data.history[0].text,'Hello');
+});
+
+test('one unsafe paragraph does not block a safe patch',()=>{
+ const r=applyPatches(original,json(patch(),patch(2,{replacement:'"No."'})));
+ assert.equal(r.edits.length,1);assert.equal(r.skipped.length,1);
+ assert(r.text.includes('"Please open your book to page twelve."'));
+ assert(r.ratio>=.9&&r.ratio<=1.25);
+});
+test('short dialogue can change by a few words if overall length is safe',()=>{
+ const text='“Yes.”\n\n'+('The class continued working quietly on its assignments. '.repeat(12)).trim();
+ const r=applyPatches(text,json(patch(1,{replacement:'“No, I disagree.”'})));
+ assert.equal(r.edits.length,1);assert.equal(r.skipped.length,0);assert(r.text.startsWith('“No, I disagree.”'));
+});
+test('global length budget keeps high severity edit and skips lower ones',()=>{
+ const a='*'+('Mira reads the assignment silently. '.repeat(4)).trim()+'*';
+ const b='*'+('Mira returns to her notes. '.repeat(4)).trim()+'*';
+ const shortA='*'+('Mira reads the assignment silently. '.repeat(3)).trim()+'*';
+ const shortB='*'+('Mira returns to her notes. '.repeat(3)).trim()+'*';
+ const text=a+'\n\n'+b+'\n\n'+a;
+ const r=applyPatches(text,json(patch(1,{replacement:shortA,severity:4}),patch(2,{replacement:shortB,severity:2})));
+ assert.equal(r.edits.length,1);assert.equal(r.edits[0].id,1);assert.equal(r.skipped[0].id,2);assert(r.ratio>=.9);
+});
+test('global maximum still applies to expanded paragraphs',()=>{
+ const text='“Yes.”';
+ const r=applyPatches(text,json(patch(1,{replacement:'“No, I disagree.”'})));
+ assert.equal(r.text,text);assert.equal(r.skipped.length,1);
+});
+test('length hints included in editor payload',()=>{
+ const r=JSON.parse(makeRequest(original,[],{},{}));
+ assert.equal(r.paragraphs[0].originalWords,original.split('\n\n')[0].split(/\s+/).length);
 });

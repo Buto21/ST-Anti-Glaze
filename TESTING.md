@@ -1,7 +1,7 @@
 # Verification
 
 ## Automated
-Run `node --test tests/*.test.js` from the extension folder. Tests cover no-op, paragraph replacement, untouched separators, malformed/truncated JSON, disabled categories, protected reasoning/HUD/code, rejected short replacements, sensitivity, settings bounds, request construction, active swipe update, stale-chat rejection and save rollback.
+Run `node --test tests/*.test.js` from the extension folder. Tests include both generation/event orders, duplicate event coalescing, streaming text changes, render fallback, dry-run and quiet events, chat and swipe changes, cancellation and busy timeouts. Core tests cover no-op, paragraph replacement, untouched separators, malformed/truncated JSON, disabled categories, protected reasoning/HUD/code, rejected short replacements, sensitivity, settings bounds, request construction, active swipe update, stale-chat rejection and save rollback.
 
 ## Live smoke test (requires Tavern and configured model)
 1. Reload Tavern with competing post-processors disabled. Confirm extension panel renders and there are no new browser-console errors.

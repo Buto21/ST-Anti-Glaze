@@ -1,7 +1,8 @@
 import { DEFAULTS, PREVENTION, EDITOR, settings, makeRequest, applyPatches, snapshot, isCurrent, extractContext, commit, words } from './core.js';
+import { createReviewScheduler } from './auto-review.js';
 const KEY='st_anti_glaze';
 const ctx=()=>globalThis.SillyTavern.getContext();
-let root, busy=false, pending=null, undo=null, epoch=0, controller=null, activeRun=null, timer=null, preview=null, lastStatus='Ready', initialized=false, listeners=[];
+let root, busy=false, undo=null, epoch=0, controller=null, activeRun=null, autoQueue=null, preview=null, lastStatus='Ready', initialized=false, listeners=[];
 const reviewed=new WeakMap();
 const cfg=()=>settings(ctx().extensionSettings?.[KEY]);
 const field=id=>root?.querySelector('#ag-'+id);
@@ -59,7 +60,7 @@ function renderReport(result,snap){
 function clearReport(){field('report')?.replaceChildren();}
 function latestIndex(){const c=ctx();for(let i=c.chat.length-1;i>=0;i--){if(c.chat[i].is_user)break;if(snapshot(c,i))return i;}return -1;}
 function cancel(message='Cancelled. Original preserved.'){
-  epoch++;clearTimeout(timer);pending=null;preview=null;
+  epoch++;autoQueue?.cancel();preview=null;
   controller?.abort();
   // Native generateRaw cannot be aborted safely. Ignore its result and prevent overlapping calls until it settles.
   if(activeRun)status(message+(activeRun.native?' Waiting for native request to settle.':''));
@@ -117,6 +118,9 @@ async function scan(index,automatic=false){
   if(snap.text.length>80000){status('Reply exceeds the 80,000-character safety limit. Original preserved.');return;}
   const previous=reviewed.get(snap.message);
   if(automatic && previous?.text===snap.text && previous?.swipe===snap.swipe)return;
+  // A failed automatic attempt must not retry on duplicate UI events. Manual scan stays available.
+  if(automatic)reviewed.set(snap.message,{text:snap.text,swipe:snap.swipe});
+  autoQueue?.cancel();
   busy=true;preview=null;controller=new AbortController();activeRun={native:s.connection==='current',work:null};const runEpoch=epoch;
   updateActions();clearReport();status('Reviewing reply…');
   try{
@@ -148,40 +152,30 @@ async function testConnection(){
   }catch(e){status('Connection test failed: '+e.message)}
   finally{await finish();}
 }
-function schedule(){
-  clearTimeout(timer);
-  if(!pending || !cfg().auto || !cfg().enabled)return;
-  const capture=pending;pending=null;
-  let retries=0;
-  const check=()=>{
-    if(capture.epoch!==epoch||!cfg().enabled||!cfg().auto||!isCurrent(ctx(),capture.snap))return;
-    if(ctx().isGenerating?.()||busy){if(++retries<30)timer=setTimeout(check,250);else status('Auto-review skipped while busy. Use Scan latest reply.');return;}
-    void scan(capture.snap.index,true);
-  };
-  timer=setTimeout(check,300);
-}
 function addListener(type,handler){if(!type)return;const source=ctx().eventSource;source.on(type,handler);listeners.push([source,type,handler]);}
 function setupEvents(){
   const e=ctx().event_types??ctx().eventTypes;
   if(!e)return;
-  addListener(e.GENERATION_STARTED,()=>{if(activeRun)cancel();else{epoch++;pending=null;clearTimeout(timer);preview=null;updateActions();}});
-  addListener(e.MESSAGE_RECEIVED,(id,type)=>{
-    if(!cfg().enabled||!cfg().auto||busy||['quiet','impersonate'].includes(type))return;
-    const i=Number(id);
-    const snap=Number.isInteger(i)&&id!==null?snapshot(ctx(),i):null;
-    if(snap)pending={snap,epoch};
+  autoQueue?.cancel();
+  autoQueue=createReviewScheduler({
+    getContext:ctx, enabled:()=>cfg().enabled&&cfg().auto,
+    blocked:()=>busy||Boolean(ctx().isGenerating?.()),
+    review:i=>scan(i,true),status,
   });
-  addListener(e.CHARACTER_MESSAGE_RENDERED,(id)=>{
-    if(pending && Number(id)===pending.snap.index && pending.epoch===epoch && ctx().chat===pending.snap.chat){
-      const final=snapshot(ctx(),Number(id));if(final)pending.snap=final;
-    }
+  addListener(e.GENERATION_STARTED,(type,options,dryRun)=>{
+    if(dryRun===true||['quiet','impersonate','system','append'].includes(String(type??'').toLowerCase()))return;
+    if(activeRun)cancel('New generation started; previous review cancelled.');
+    else{epoch++;preview=null;updateActions();}
+    autoQueue.start(type,options,dryRun);
   });
-  addListener(e.GENERATION_ENDED,()=>schedule());
+  addListener(e.MESSAGE_RECEIVED,(id,type)=>{if(!busy)autoQueue.receive(id,type);});
+  addListener(e.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!busy)autoQueue.render(id,type);});
+  addListener(e.GENERATION_ENDED,()=>autoQueue.end());
   addListener(e.GENERATION_STOPPED,()=>cancel('Generation stopped. No automatic edit.'));
   addListener(e.CHAT_CHANGED,()=>{cancel('Chat changed.');undo=null;clearReport();syncInjection();updateActions();});
-  addListener(e.MESSAGE_SWIPED,()=>{if(busy)cancel('Swipe changed.');preview=null;updateActions();});
-  addListener(e.MESSAGE_DELETED,()=>{if(busy)cancel('Message deleted.');preview=null;updateActions();});
-  addListener(e.MESSAGE_EDITED,()=>{if(busy)cancel('Message edited.');preview=null;updateActions();});
+  addListener(e.MESSAGE_SWIPED,()=>{if(busy)cancel('Swipe changed.');else autoQueue.swipe();preview=null;updateActions();});
+  addListener(e.MESSAGE_DELETED,()=>{cancel('Message deleted.');preview=null;updateActions();});
+  addListener(e.MESSAGE_EDITED,()=>{cancel('Message edited.');preview=null;updateActions();});
   addListener(e.CONNECTION_PROFILE_LOADED,()=>fillProfiles());
 }
 function mount(){
@@ -194,7 +188,7 @@ function mount(){
   root=document.createElement('section');root.id='st-anti-glaze';
   // Static markup only; all model/user data added with textContent.
   root.innerHTML=`
-  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0</span></summary>
+  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.1</span></summary>
   <div class="ag-body">
     <p>Keep characters independent. Edit only biased paragraphs, not entire replies.</p>
     <div class="ag-col">
@@ -238,7 +232,7 @@ function mount(){
   root.addEventListener('change',ev=>{
     const el=ev.target,k=el.dataset.setting;if(!k)return;
     const next=cfg();next[k]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
-    if(busy)cancel('Settings changed.');preview=null;save(next);reflect();
+    if(busy)cancel('Settings changed.');else autoQueue?.cancel();preview=null;save(next);reflect();
   });
   field('scan').onclick=()=>void scan(latestIndex());
   field('test').onclick=()=>void testConnection();

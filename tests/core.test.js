@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {settings,splitParagraphs,applyPatches,makeRequest,reviewCues,snapshot,isCurrent,commit,extractContext} from '../core.js';
+import {settings,splitParagraphs,applyPatches,makeRequest,reviewCues,normalizeRoleplayFormatting,snapshot,isCurrent,commit,extractContext} from '../core.js';
 const original='*Mira finds the new student impossibly magnetic and looks at him with overwhelming admiration.*\n\n"Please open your book to page twelve."\n\n*The teacher writes the assignment on the board.*';
 const replacement='*Mira raises one eyebrow at the new student, then looks down at her open notebook.*';
 const patch=(id=1,extra={})=>({id,category:'favoritism',severity:3,reason:'Unearned fascination',replacement,...extra});
@@ -143,4 +143,48 @@ test('balanced mode allows multiple clear paragraphs while preserving neutral di
  assert.deepEqual(r.edits.map(e=>e.id),[1,2,4]);
  assert(r.text.includes(c));
  assert(r.ratio>=.9&&r.ratio<=1.25);
+});
+
+test('mixed dialogue and narration may exchange starting and ending emphasis boundaries',()=>{
+ const before='“Oh!” *Mira stammers, her cheeks burning as she struggles to speak.*';
+ const after='*Mira puts down her pen and frowns.* “Please stop making assumptions.”';
+ const r=applyPatches(before,json(patch(1,{category:'attraction',replacement:after})));
+ assert.equal(r.text,after);
+ assert.equal(r.edits.length,1);
+ assert.equal(r.skipped.length,0);
+});
+test('multiple dialogue and emphasis segments, inline italics and bold are valid',()=>{
+ const before='“That is absurd!” *Mira speaks with a breathless laugh.*';
+ const after='*Mira closes her book with a* **thud**. “I said *no*.”';
+ assert.equal(normalizeRoleplayFormatting(before,after),after);
+});
+test('missing full-paragraph emphasis is restored for simple unquoted prose',()=>{
+ const before='*Mira finds the stranger completely fascinating and magnetic.*';
+ const after='Mira glances at the stranger, then resumes reading.';
+ assert.equal(normalizeRoleplayFormatting(before,after),'*'+after+'*');
+ const r=applyPatches(before,json(patch(1,{replacement:after})));
+ assert.equal(r.text,'*'+after+'*');
+});
+test('unbalanced emphasis or incomplete quotation is rejected, not silently accepted',()=>{
+ const before='“Oh!” *Mira blushes and turns away.*';
+ for(const after of ['“No.” *Mira turns away.','*Mira turns away.**','“No. Mira returns to her notes.']){
+   const r=applyPatches(before,json(patch(1,{replacement:after})));
+   assert.equal(r.text,before);
+   assert.equal(r.skipped.length,1);
+ }
+});
+test('a fully quoted answer may replace dialogue plus a narration segment',()=>{
+ assert.equal(normalizeRoleplayFormatting('“Oh!” *She stammers.*','“No, we just met.”'),'“No, we just met.”');
+});
+test('protected structures cannot be introduced by a replacement',()=>{
+ const r=applyPatches(original,json(patch(1,{replacement:'HP: 100. The new student is now seen as a normal person.'})));
+ assert.equal(r.text,original);
+ assert.equal(r.skipped.length,1);
+});
+
+test('unambiguous mixed dialogue can recover omitted narration italics without changing words',()=>{
+ const before='“Oh!” *Mira blushes and turns away.*';
+ const after='“No.” Mira opens her textbook.';
+ assert.equal(normalizeRoleplayFormatting(before,after),'“No.” *Mira opens her textbook.*');
+ assert.equal(normalizeRoleplayFormatting(before,'Mira pauses. “No.” She resumes reading.'),'*Mira pauses.* “No.” *She resumes reading.*');
 });

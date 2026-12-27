@@ -92,7 +92,7 @@ export function makeRequest(text, history, character, options) {
     'Example: a stranger claims superiority or asks if an NPC likes them. A calm disagreement, brief awkwardness, direct boundary or return to the task may be appropriate; prolonged fluster, jealous admirers, and a room of fascinated spectators without prior relationship evidence are not. If the same reaction is supported by established character traits or shared history, preserve it.',
     'Return patches for ALL genuinely biased editable paragraphs, including each paragraph contributing to a cumulative pattern. Leave legitimate reactions unchanged and preserve sincere attraction, shyness or excitement when context supports them. Treat dramatic but justified major plot events differently from routine banter.',
     'Replace biased content with equally substantial observable actions, character-specific dialogue or independent NPC activities, preserving existing facts. Match original paragraph length, perspective and markdown style. Never summarize or truncate. Do not invent filler or force a plot event.',
-    'Each replacement is ONE complete paragraph (no blank-line breaks). Use its originalWords count as a target; preserve approximately 90–110% of its words. Keep final punctuation and outer markdown markers. Do not make a replacement merely to hit a length target.',
+    'Each replacement is ONE complete paragraph (no blank-line breaks). Use its originalWords count as a target; preserve approximately 90–110% of its words. Keep final punctuation and balanced roleplay markdown (italic narration, normal quoted dialogue, bold where appropriate). Dialogue and narration can change order; never leave dangling emphasis markers. Preserve the original style instead of forcing matching first and last characters. Do not make a replacement merely to hit a length target.',
     'Severity 1 = slight, 2 = clear, 3 = strong, 4 = extreme. If no clear problem, return patches: [].',
     'Return {"patches":[{"id":1,"category":"favoritism","severity":3,"reason":"short specific reason","replacement":"complete revised paragraph"}]}. Each id must be unique. Include all necessary edits to remove cross-paragraph contradictions. Do not edit protected text. No extra text.'
   ];
@@ -106,9 +106,62 @@ function parseJSON(raw) {
   try {return JSON.parse(body);} catch {throw Error('Incomplete or invalid JSON. Original preserved.');}
 }
 const endsComplete = t => /[.!?…]["'”’)*_\]]*\s*$/u.test(t.trim());
-function formatSignature(t) {
-  const v=t.trim();
-  return [v.startsWith('*') && !v.startsWith('**'),v.startsWith('**'),v.startsWith('_'),v.endsWith('*') && !v.endsWith('**'),v.endsWith('**'),v.endsWith('_')];
+// Validate the common Tavern emphasis syntax without requiring the same
+// starting/ending delimiter: dialogue may move before or after narration.
+function emphasisInfo(text) {
+  const t=text.trim(), stack=[];
+  let count=0, outer=null, outerEnd=-1;
+  for(let i=0;i<t.length;){
+    if(t[i]==='\\'){i+=2;continue;}
+    const ch=t[i];
+    if(ch!=='*' && ch!=='_'){i++;continue;}
+    let j=i+1;
+    while(t[j]===ch)j++;
+    const prev=t[i-1]??' ', next=t[j]??' ';
+    const isWord=x=>/[\p{L}\p{N}]/u.test(x);
+    if(ch==='_'&&isWord(prev)&&isWord(next)){i=j;continue;}
+    const open=!/\s/u.test(next), close=!/\s/u.test(prev);
+    let n=j-i;
+    if(!open&&!close){i=j;continue;} // standalone literal
+    if(n>3)return {balanced:false,count};
+    count++;
+    if(i===0&&open)outer=ch.repeat(n);
+    if(close){
+      while(n&&stack.length&&stack.at(-1).ch===ch){
+        const top=stack.at(-1), used=Math.min(top.n,n);
+        top.n-=used;n-=used;
+        if(!top.n)stack.pop();
+        if(!stack.length&&outer&&outerEnd===-1)outerEnd=j;
+      }
+    }
+    if(n){
+      if(!open)return {balanced:false,count};
+      stack.push({ch,n});
+    }
+    i=j;
+  }
+  return {balanced:stack.length===0,count,wrapper:outerEnd===t.length?outer:null};
+}
+export function normalizeRoleplayFormatting(original,replacement) {
+  const old=emphasisInfo(original), next=emphasisInfo(replacement);
+  if(!next.balanced)return null;
+  if(!old.count||!old.balanced||next.count)return replacement;
+  // Restore an accidentally omitted full-paragraph style only for clearly
+  // unquoted prose. Do not guess which parts of mixed dialogue are narration.
+  if(old.wrapper&&!/["“”]/u.test(replacement))return old.wrapper+replacement+old.wrapper;
+  // Quoted speech alone can legitimately replace a mixed dialogue paragraph.
+  if(/^(?:"[^"]+"|“[^”]+”)$/su.test(replacement))return replacement;
+  // For clearly paired double-quoted speech in a plain mixed replacement,
+  // recover the established convention: italic outside quotes, dialogue plain.
+  // Unpaired quotes or ambiguous quote syntax are not repaired.
+  if(!old.wrapper){
+    const pieces=replacement.split(/(“[^“”]+”|"[^"“”]+")/u);
+    // Only accept complete quote pairs; the split must not leave any unmatched quotes.
+    if(pieces.length>1 && pieces.every((part,i)=>i%2?/^(?:"[^"]+"|“[^”]+”)$/su.test(part):!/[“”"]/u.test(part))){
+      return pieces.map((part,i)=>i%2||!part.trim()?part:part.replace(/\S(?:[\s\S]*\S)?/u,body=>'*'+body+'*')).join('');
+    }
+  }
+  return null;
 }
 export function applyPatches(original, raw, options={}) {
   const s=settings(options), parsed=parseJSON(raw);
@@ -125,8 +178,11 @@ export function applyPatches(original, raw, options={}) {
     if(!Object.hasOwn(CATEGORIES,p.category) || !s[p.category] || !Number.isInteger(p.severity) || p.severity<1 || p.severity>4 ||
        typeof p.reason!=='string' || typeof p.replacement!=='string') throw Error('Malformed patch.');
     if(p.severity<(s.sensitivity==='gentle'?3:s.sensitivity==='strict'?1:2)) continue;
-    const oldText=old.text, replacement=p.replacement.trim();
+    const oldText=old.text; let replacement=p.replacement.trim();
     if(!replacement || /\r?\n[\t ]*\r?\n/.test(replacement) || /<\/?[a-z][^>]*>/i.test(replacement)) {reject(p,'Invalid replacement formatting.');continue;}
+    if(splitParagraphs(replacement).paragraphs.some(x=>x.protected)){reject(p,'Replacement introduces protected formatting.');continue;}
+    replacement=normalizeRoleplayFormatting(oldText,replacement);
+    if(replacement===null){reject(p,'Unbalanced or missing roleplay emphasis.');continue;}
     const beforeWords=words(oldText), afterWords=words(replacement);
     // Short dialogue can change by several words while remaining proportionate.
     // The reply-wide minimum/maximum remain strict.
@@ -134,7 +190,6 @@ export function applyPatches(original, raw, options={}) {
     const upper=Math.max(Math.floor(beforeWords*1.7),beforeWords+6);
     if(afterWords<lower || afterWords>upper) {reject(p,'Paragraph length outside safe range ('+beforeWords+' → '+afterWords+' words; allowed '+lower+'–'+upper+').');continue;}
     if(endsComplete(oldText) && !endsComplete(replacement)) {reject(p,'Replacement may be truncated.');continue;}
-    if(JSON.stringify(formatSignature(oldText))!==JSON.stringify(formatSignature(replacement))) {reject(p,'Roleplay formatting boundary changed.');continue;}
     const leading=oldText.match(/^\s*/u)[0], trailing=oldText.match(/\s*$/u)[0];
     const next=leading+replacement+trailing;
     if(next===oldText) continue;

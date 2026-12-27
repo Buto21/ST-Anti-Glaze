@@ -228,7 +228,7 @@ function mount(){
   root=document.createElement('section');root.id='st-anti-glaze';
   // Static markup only; all model/user data added with textContent.
   root.innerHTML=`
-  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.4</span></summary>
+  <details open class="ag-shell"><summary class="ag-title"><strong>ST Anti-Glaze</strong><span>v1.0.5</span></summary>
   <div class="ag-body">
     <p>Keep characters independent. Edit only biased paragraphs, not entire replies.</p>
     <div class="ag-col">

@@ -1,4 +1,4 @@
-# ST Anti-Glaze 1.0.4
+# ST Anti-Glaze 1.0.5
 
 A standalone SillyTavern UI extension for independent NPCs, earned relationships and grounded narration. No server plugin, no npm installation, no external libraries.
 
@@ -67,12 +67,16 @@ One extra model request per review. There is no retry loop. Depending on your pr
 
 The editor now reviews the entire scene before deciding on paragraph patches. Lightweight contextual cues highlight possible romantic overreaction, repeated audience shock, jealousy, unearned admiration and other favoritism. They are not automatic violations and do not delete text. The editor is instructed to consider adjacent paragraphs, proportionality, established relationships and character traits, including rejection undermined by prolonged romantic-coded narration. Ordinary embarrassment and earned affection remain valid. Balanced mode can catch a clear cumulative pattern even if individual paragraphs are ambiguous. The same length/format safeguards and one-review-request workflow remain in place. Detection is model-dependent rather than guaranteed.
 
+## Formatting fix (v1.0.5)
+
+The validator now allows balanced italic narration and quoted dialogue to move within a paragraph rather than requiring identical start/end markers. It can restore omitted full-paragraph emphasis for unquoted prose. Clearly paired double-quoted dialogue can also recover omitted narration italics. Broken emphasis, ambiguous flattened formatting, new protected formatting and unsafe word counts are still rejected. It checks common roleplay emphasis conventions, not the full CommonMark grammar.
+
 ## Safeguards and limits
 
 Version 1.0.3 validates each proposed replacement separately. Unsafe lengths, truncated paragraphs, or formatting mismatches are skipped with a reason, while valid patches may be applied. The full reply must still meet the configured minimum and maximum word counts. An incomplete JSON response or broken patch contract (unknown/duplicate/protected IDs) still rejects the entire review. Partial corrections may leave some favoritism untouched; the report shows skipped paragraphs. No additional API calls are made.
 
 - Invalid JSON, unknown/duplicate paragraph IDs, protected blocks, malformed patch contracts and unexpected category values reject the result atomically. Suspicious endings, formatting and local length violations skip individual patches, and overall word-count bounds remain strict. It is better to leave one questionable response than cut off the scene.
-- Paragraph-end punctuation and outer markdown markers are checked, but perfect prose, formatting and event preservation cannot be verified algorithmically. A model can misjudge what is earned; Preview is available for sensitive scenes.
+- Paragraph-end punctuation and common balanced Markdown emphasis are checked, but perfect prose, formatting and event preservation cannot be verified algorithmically. A model can misjudge what is earned; Preview is available for sensitive scenes.
 - Changes are applied to the active swipe and saved using Tavern's edit/save functions. A stale response is rejected if the chat, message instance, text or swipe changed. A save error triggers best-effort rollback. One original is retained in memory for undo.
 - Auto-review listens to both generated message and completion events independently, coalesces duplicates, and waits for streaming text to settle and does not scan old swipes simply because they are viewed. Group chats may produce multiple messages per generation; v1 prioritizes the last eligible generated reply. Use manual scan for the latest reply when auto skips a busy generation. Stop/continue/swipe behavior varies with Tavern versions; verify before relying on unattended edits.
 - Clicking Cancel invalidates the pending result. A separate profile can be aborted where supported. Native generateRaw has no exposed per-request abort in the researched signature; the extension waits for it to settle before starting another request. If a provider hangs indefinitely, reload Tavern.
